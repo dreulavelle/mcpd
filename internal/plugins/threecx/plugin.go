@@ -32,6 +32,10 @@ type Plugin struct {
 	// without writing to package state a running collection reads.
 	bundleCeiling int64
 
+	// reports are the call reports, running and finished.
+	reports *jobs
+	stop    context.CancelFunc
+
 	// configured reports whether at least one complete customer was supplied.
 	// A plugin without one still mounts, so its settings form has somewhere to
 	// live.
@@ -103,7 +107,8 @@ func New(deps plugins.Deps, cfg Config) (*Plugin, error) {
 		}
 	}
 
-	p := &Plugin{deps: deps, configured: configured, bundleCeiling: maxBundle}
+	p := &Plugin{deps: deps, configured: configured, bundleCeiling: maxBundle,
+		reports: newJobs(deps.Scratch, instance, time.Duration(cfg.ReportDays)*24*time.Hour, cfg.ReportsAtOnce)}
 
 	// Only the rows that can be signed in to, and grouped after that filter
 	// rather than before it: a business whose every row is half filled in has
@@ -164,7 +169,7 @@ func (p *Plugin) Descriptor() plugins.Descriptor {
 
 // Register implements plugins.Plugin.
 //
-// Twenty-four read tools in ten groups, split by the question a technician is
+// Twenty-seven read tools in eleven groups, split by the question a technician is
 // asking rather than by the entity 3CX keeps the answer on.
 func (p *Plugin) Register(_ context.Context, r *plugins.Registry) error {
 	p.registerCustomerTools(r)
@@ -176,6 +181,7 @@ func (p *Plugin) Register(_ context.Context, r *plugins.Registry) error {
 	p.registerScheduleTools(r)
 	p.registerHistoryTools(r)
 	p.registerAccessTools(r)
+	p.registerReportTools(r)
 	p.registerBundleTools(r)
 	return nil
 }
@@ -189,6 +195,20 @@ func (p *Plugin) Register(_ context.Context, r *plugins.Registry) error {
 // nobody had asked about. list_customers with check set does the probing when
 // somebody actually wants it.
 func (p *Plugin) Start(ctx context.Context) error {
+	p.reports.load()
+	p.reports.sweep(time.Now())
+	tidy, stop := context.WithCancel(context.Background())
+	p.stop = stop
+	go func() {
+		for {
+			select {
+			case <-tidy.Done():
+				return
+			case <-time.After(time.Hour):
+				p.reports.sweep(time.Now())
+			}
+		}
+	}()
 	if !p.configured {
 		// Not an error the host should die on. The plugin is mounted, its
 		// settings form is on the Plugins page, and Check says what is missing
@@ -202,6 +222,29 @@ func (p *Plugin) Start(ctx context.Context) error {
 		"reading", "each phone system's configuration API on first use, restricted to a "+
 			"named list of read endpoints by its transport")
 	return nil
+}
+
+// Shutdown implements plugins.Stopper. A running report is left where it got
+// to, to be resumed.
+func (p *Plugin) Shutdown(ctx context.Context) error {
+	if p.stop != nil {
+		p.stop()
+	}
+	j := p.reports
+	j.mu.Lock()
+	j.closed = true
+	for _, stop := range j.cancels {
+		stop()
+	}
+	j.mu.Unlock()
+	done := make(chan struct{})
+	go func() { j.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Check implements plugins.Checker.

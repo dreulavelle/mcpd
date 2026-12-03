@@ -94,6 +94,24 @@ func isTooSlow(err error) bool {
 	return errors.As(err, &t)
 }
 
+// statusError is a refusal with the status it came with, so a caller can tell
+// one worth another try from one that is not.
+type statusError struct {
+	status int
+	text   string
+}
+
+func (s *statusError) Error() string { return s.text }
+
+// permanent reports a failure asking again will not change.
+func permanent(err error) bool {
+	var s *statusError
+	if errors.As(err, &s) {
+		return s.status < 500 && s.status != 429
+	}
+	return missing(err)
+}
+
 // label shortens a parameterised function to its name, so an error names what
 // was read without eleven parameters in the middle of the sentence.
 func label(path string) string {
@@ -150,6 +168,15 @@ var unknownPropertyPattern = regexp.MustCompile(
 // which is a configuration fix; 404 on an allow-listed path is a build too old
 // to offer it.
 func explainRequestFailure(status int, path string, body []byte) error {
+	err := explainStatus(status, path, body)
+	switch err.(type) {
+	case *notOffered, *unknownProperty, *tooSlow:
+		return err
+	}
+	return &statusError{status: status, text: err.Error()}
+}
+
+func explainStatus(status int, path string, body []byte) error {
 	path = label(path)
 	switch status {
 	case 401:

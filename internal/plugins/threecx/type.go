@@ -101,6 +101,18 @@ func Type() plugins.Type {
 				Min: intPtr(1), Max: intPtr(20),
 				Help: "Bounds how hard mcpd leans on each phone system.",
 			},
+			{
+				Key: "report_days", Label: "Days to keep a call report",
+				Kind: settings.KindInt, Default: defaultReportDays,
+				Min: intPtr(1), Max: intPtr(30),
+				Help: "Its file of call records is deleted after this.",
+			},
+			{
+				Key: "reports_at_once", Label: "Call reports at once",
+				Kind: settings.KindInt, Default: defaultReportsAtOnce,
+				Min: intPtr(1), Max: intPtr(5),
+				Help: "Never more than one for the same phone system.",
+			},
 		},
 		New: func(deps plugins.Deps, cfg map[string]any) (plugins.Plugin, error) {
 			var c Config

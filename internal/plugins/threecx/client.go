@@ -212,13 +212,13 @@ func (c *Client) login(ctx context.Context) (string, time.Duration, error) {
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		c.observe("error", elapsed)
-		return "", 0, fmt.Errorf("3cx: the phone system refused the extension and " +
+		return "", 0, &statusError{status: 401, text: "3cx: the phone system refused the extension and " +
 			"password (HTTP 401); check both on the Plugins page. Repeated " +
 			"failures are counted by 3CX's anti-hacking protection, so fix the " +
-			"credential before retrying")
+			"credential before retrying"}
 	case resp.StatusCode != http.StatusOK:
 		c.observe("error", elapsed)
-		return "", 0, fmt.Errorf("3cx: signing in failed: %s", summarise(resp.StatusCode, raw))
+		return "", 0, &statusError{status: resp.StatusCode, text: "3cx: signing in failed: " + summarise(resp.StatusCode, raw)}
 	}
 
 	var answer loginAnswer
@@ -234,10 +234,10 @@ func (c *Client) login(ctx context.Context) (string, time.Duration, error) {
 			return "", 0, fmt.Errorf("3cx: the sign-in answered without a status, " +
 				"so this is probably not a 3CX at that address")
 		}
-		return "", 0, fmt.Errorf("3cx: the phone system answered the sign-in with %q "+
+		return "", 0, &statusError{status: 403, text: fmt.Sprintf("3cx: the phone system answered the sign-in with %q "+
 			"and issued no token. A two-factor code being required is the usual "+
 			"cause: this integration cannot supply one, so use an extension "+
-			"without 2FA", answer.Status)
+			"without 2FA", answer.Status)}
 	}
 	c.observe("ok", elapsed)
 

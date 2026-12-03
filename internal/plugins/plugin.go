@@ -7,6 +7,7 @@ package plugins
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -137,6 +138,14 @@ type Starter interface {
 // order.
 type Stopper interface {
 	Shutdown(ctx context.Context) error
+}
+
+// FileSource is implemented by a plugin that writes files for a person to
+// download: too large for a tool result, and not for a model to read. The host
+// serves them to anybody who may read the plugin. An id that names nothing is
+// os.ErrNotExist. The caller closes what it is given.
+type FileSource interface {
+	OpenFile(ctx context.Context, id string) (name string, body io.ReadCloser, err error)
 }
 
 // Checker is implemented by plugins that can report on their upstream

@@ -55,6 +55,9 @@ const (
 	// that is not going to answer.
 	defaultTimeout = 30 * time.Second
 
+	defaultReportDays    = 3
+	defaultReportsAtOnce = 2
+
 	// The range an operator may set that to. A large installation answering a
 	// wide query genuinely takes longer than thirty seconds sometimes, and the
 	// alternative to raising it there was editing a constant; five minutes is
@@ -105,6 +108,11 @@ type Config struct {
 	// duration field back as whole seconds, and a time.Duration decoded from
 	// one would be that many nanoseconds.
 	TimeoutSeconds int `yaml:"timeout" json:"timeout"`
+
+	// ReportDays is how long a finished call report is kept, and ReportsAtOnce
+	// how many may run together, each against a different phone system.
+	ReportDays    int `yaml:"report_days" json:"report_days"`
+	ReportsAtOnce int `yaml:"reports_at_once" json:"reports_at_once"`
 }
 
 // System is one 3CX installation: one address, one sign-in, one row.
@@ -218,6 +226,12 @@ func (c *Config) withDefaults() {
 	}
 	if c.TimeoutSeconds <= 0 {
 		c.TimeoutSeconds = int(defaultTimeout / time.Second)
+	}
+	if c.ReportDays <= 0 {
+		c.ReportDays = defaultReportDays
+	}
+	if c.ReportsAtOnce <= 0 {
+		c.ReportsAtOnce = defaultReportsAtOnce
 	}
 }
 

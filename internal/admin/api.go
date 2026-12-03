@@ -542,6 +542,7 @@ func (s *Server) routes() {
 	api("POST /api/operations/{id}/reject", s.handleReject, auth.PermApprovalsDecide)
 	api("POST /api/operations/{id}/cancel", s.handleCancel, auth.PermApprovalsRead)
 	api("GET /api/plugins", s.handleListPlugins, auth.PermPluginsRead)
+	api("GET /api/plugins/{name}/files/{id}", s.handlePluginFile, auth.PermSignedIn)
 	api("GET /api/endpoints", s.handleEndpoints, auth.PermPluginsRead)
 	api("GET /api/tunnel", s.handleTunnelStatus, auth.PermTunnelsRead)
 	api("GET /api/settings", s.handleGetSettings, auth.PermSettingsRead)

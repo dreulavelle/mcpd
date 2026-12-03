@@ -99,7 +99,11 @@ var toolListBudget = map[string]int{
 	// the 2,000 bytes is the output schemas, and that is the half worth
 	// paying for -- an answer that does not say which of a customer's phone
 	// systems it describes is one nothing downstream can correct.
-	"threecx": 50_000,
+	//
+	// Raised from 50,000 for call reports: building one, reading its totals, and
+	// the check that says why call history is failing. They replace answers that
+	// would otherwise be thousands of rows in a conversation.
+	"threecx": 60_000,
 }
 
 // budgetTotal bounds every plugin at once, which is what the aggregate

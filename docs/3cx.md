@@ -229,6 +229,8 @@ Twenty-four reads, in ten groups, split by the question a technician is asking:
 | `get_schedule` | one department's office hours, holidays, time zone and whether somebody forced it open or closed |
 | `list_blocked`, `list_sbcs` | what the system is refusing, and whether a remote site is connected |
 | `search_call_history` | did the call happen, and what became of it |
+| `aggregate_call_history`, `get_call_report` | a whole window counted in the background, with a CSV to download |
+| `get_call_history_check` | why call history is failing or empty |
 | `aggregate_support_bundle`, `get_support_bundle_report` | the support bundle, read into a digest; a last resort |
 
 Every one is read-only and every one is idempotent. Every one but
@@ -588,6 +590,39 @@ gave the place. An extension with none set carries nothing, which is the
 finding: its emergency call reports the site's default address wherever the
 person actually is.
 
+## Call reports
+
+`aggregate_call_history` reads a window in the background, at most one at a time
+per phone system. It writes each leg to a compressed CSV and counts the calls.
+`get_call_report` gives progress, totals and one breakdown. For a quarter:
+
+1. `aggregate_call_history` with `customer`, `since` `2026-09-01`, `until`
+   `2026-11-30`, `timezone` `America/New_York`, `direction` `outbound`.
+2. `get_call_report` until `complete` is true. Read `missing` if it never is.
+3. `get_call_report` again with `group_by` `month`, then `department`, then
+   `extension`, using `offset` where `truncated`.
+
+**Counting.** Legs are grouped by `MainCallHistoryId`. `CallId` is 1 on every
+row. Inbound means any inbound leg, so a call forwarded outside is inbound and
+also `forwarded_outside`. Answered means a person did: a greeting or a queue does
+not count. `direction` narrows the CSV, never the totals. A call under way at
+either end of the window is counted on the legs inside it. An extension's
+department is the one it has now. A call nobody can be matched to is `unmapped`.
+The call log has no region, location or outbound rule, so those are refused.
+
+**Files.** In `tmp/call-reports/` on the data volume, mode 0600, never backed up,
+deleted after `report_days` (3 by default). Downloaded at `download_path` on the
+dashboard's address by anybody who may use the instance; each download is logged.
+They hold call records, so an instance's access list is who can read them.
+
+**Interrupted.** Progress is saved after every batch. A restart leaves a report
+`interrupted`; `resume` goes on with it. Nothing resumes on its own, because
+starting mcpd must not sign in to a phone system.
+
+**Going back.** No migration and no stored setting changes meaning, so the
+previous image runs against the same data. It ignores `tmp/call-reports/`, which
+can then be deleted by hand.
+
 ## What the API does not offer
 
 Worth writing down, because each looked available and is not. The **audit
@@ -678,6 +713,5 @@ the business collected for a different purpose. None of them answers a
 an operator should make on purpose, not one an integration should make for
 them.
 
-**Other reports, exports and statistics.** Only the call log report is read.
-Its download form and the queue, agent and extension reports are not on the
-allow-list.
+**Other reports.** Only the call log report is read. Its download form and the
+queue, agent and extension reports are not on the allow-list.

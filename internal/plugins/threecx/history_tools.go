@@ -253,6 +253,7 @@ type callRecord struct {
 	Start     string `json:"StartTime"`
 	Direction string `json:"Direction"`
 	Status    string `json:"Status"`
+	CallType  string `json:"CallType"`
 	Answered  bool   `json:"Answered"`
 	Ringing   string `json:"RingingDuration"`
 	Talking   string `json:"TalkingDuration"`

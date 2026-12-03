@@ -1,0 +1,364 @@
+package threecx
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Counting calls rather than rows.
+//
+// A call log row is one leg: a call into a queue that rings three people is
+// five of them. On a large system an hour of 2,896 rows was 1,282 calls. Rows
+// are grouped by MainCallHistoryId -- CallId is 1 on every row and CallHistoryId
+// differs on a transfer -- and a call is counted once, when nothing has been
+// added to it for callQuiet.
+//
+// What each word means:
+//
+//   - inbound: any leg is Inbound or Inbound Queue. An inbound call forwarded
+//     to an outside number also has an Outbound leg and is still one inbound
+//     call, counted again only under forwarded.
+//   - outbound: an Outbound leg and no inbound one, so somebody here dialled.
+//   - internal: neither.
+//   - answered: a person picked up -- an answered leg to an extension or an
+//     outside number. A greeting or a queue answering is not.
+//   - transferred: more than one different extension or outside number answered.
+
+// callQuiet is how long after a call's last leg it is taken to be over.
+const callQuiet = 4 * time.Hour
+
+// openCall is a call whose legs may still be arriving.
+type openCall struct {
+	First, Last time.Time
+	Legs        int
+	In, Out     bool
+	Answered    map[string]bool `json:",omitempty"`
+	Talk, Ring  float64
+	RingLegs    int
+	From, Trunk string
+	Queues      map[string]bool `json:",omitempty"`
+	AnsweredBy  string
+}
+
+// tally is one group's totals.
+type tally struct {
+	Calls, Outbound, Inbound, Internal     int
+	Answered, Transferred, Forwarded, Legs int
+	OutAnswered                            int
+	Talk, Ring                             float64
+	RingLegs                               int
+}
+
+func (t *tally) add(o *openCall) {
+	t.Calls++
+	t.Legs += o.Legs
+	switch {
+	case o.In:
+		t.Inbound++
+	case o.Out:
+		t.Outbound++
+	default:
+		t.Internal++
+	}
+	if len(o.Answered) > 0 {
+		t.Answered++
+		if !o.In && o.Out {
+			t.OutAnswered++
+		}
+	}
+	if len(o.Answered) > 1 {
+		t.Transferred++
+	}
+	if o.In && o.Out {
+		t.Forwarded++
+	}
+	t.Talk += o.Talk
+	t.Ring += o.Ring
+	t.RingLegs += o.RingLegs
+}
+
+// directory is what turns a number on a leg into a department or a trunk.
+type directory struct {
+	Departments map[string]string
+	Names       map[string]string
+	Trunks      map[string]string
+}
+
+// callStats is a whole report's totals, and everything needed to go on adding
+// to it after a restart.
+type callStats struct {
+	Open   map[string]*openCall
+	Groups map[string]map[string]*tally
+	Total  tally
+	Dir    directory
+}
+
+func newCallStats() *callStats {
+	return &callStats{Open: map[string]*openCall{}, Groups: map[string]map[string]*tally{}}
+}
+
+// reportGroups are the ways totals can be broken down, and what each means.
+var reportGroups = []string{"month", "week", "day", "hour", "weekday", "direction", "department", "extension", "queue", "trunk"}
+
+// notInCallLog are breakdowns the call log carries nothing to make. Refused by
+// name, because a guess from an outbound rule or a department's name would read
+// as a fact.
+var notInCallLog = map[string]string{
+	"region": "region", "location": "physical location", "outbound_rule": "outbound rule",
+}
+
+func (s *callStats) leg(r callRecord, at time.Time) {
+	id := firstNonBlank(r.Main, r.Cdr)
+	o := s.Open[id]
+	if o == nil {
+		o = &openCall{First: at, Last: at}
+		s.Open[id] = o
+	}
+	if at.Before(o.First) {
+		o.First = at
+	}
+	if at.After(o.Last) {
+		o.Last = at
+	}
+	o.Legs++
+	in := strings.HasPrefix(r.Direction, "Inbound")
+	out := strings.HasPrefix(r.Direction, "Outbound")
+	o.In = o.In || in
+	o.Out = o.Out || out
+	if ring := isoSeconds(r.Ringing); ring > 0 {
+		o.Ring += ring
+		o.RingLegs++
+	}
+	switch r.CallType {
+	case "Extension", "External":
+		if r.Answered {
+			if o.Answered == nil {
+				o.Answered = map[string]bool{}
+			}
+			o.Answered[r.DstDn+"|"+external(r)] = true
+			o.Talk += isoSeconds(r.Talking)
+		}
+	case "Queue":
+		if o.Queues == nil {
+			o.Queues = map[string]bool{}
+		}
+		o.Queues[r.DstDn] = true
+	}
+	if !in && o.From == "" {
+		o.From = r.SrcDn
+	}
+	for _, dn := range []string{r.SrcDn, r.DstDn} {
+		if _, ok := s.Dir.Trunks[dn]; ok && o.Trunk == "" {
+			o.Trunk = dn
+		}
+	}
+	// A call a person answered is the answering extension's as well; kept so an
+	// inbound call has somebody to belong to.
+	if in && r.Answered && r.CallType == "Extension" {
+		o.AnsweredBy = r.DstDn
+	}
+}
+
+// external tells two outside numbers on one trunk apart.
+func external(r callRecord) string {
+	if r.CallType == "External" {
+		return r.DstNumber
+	}
+	return ""
+}
+
+// settle counts every call whose last leg is before the mark.
+func (s *callStats) settle(before time.Time, loc *time.Location) {
+	for id, o := range s.Open {
+		if o.Last.Before(before) {
+			s.count(o, loc)
+			delete(s.Open, id)
+		}
+	}
+}
+
+func (s *callStats) count(o *openCall, loc *time.Location) {
+	s.Total.add(o)
+	at := o.First.In(loc)
+	year, week := at.ISOWeek()
+	dir := "internal"
+	ext := o.From
+	if o.In {
+		dir, ext = "inbound", o.AnsweredBy
+	} else if o.Out {
+		dir = "outbound"
+	}
+	dept := s.Dir.Departments[ext]
+	if dept == "" {
+		dept = "unmapped"
+	}
+	if ext == "" {
+		ext = "none"
+	}
+	trunk := o.Trunk
+	if trunk == "" {
+		trunk = "unmapped"
+	}
+	for group, key := range map[string]string{
+		"month": at.Format("2006-01"), "week": fmt.Sprintf("%d-W%02d", year, week),
+		"day": at.Format("2006-01-02"), "hour": at.Format("15:00"), "weekday": at.Weekday().String(),
+		"direction": dir, "department": dept, "extension": ext, "trunk": trunk,
+	} {
+		s.in(group, key).add(o)
+	}
+	for q := range o.Queues {
+		s.in("queue", q).add(o)
+	}
+}
+
+func (s *callStats) in(group, key string) *tally {
+	g := s.Groups[group]
+	if g == nil {
+		g = map[string]*tally{}
+		s.Groups[group] = g
+	}
+	if g[key] == nil {
+		g[key] = &tally{}
+	}
+	return g[key]
+}
+
+// CallTotals are one group's numbers as a caller reads them.
+type CallTotals struct {
+	Key         string  `json:"key,omitempty"`
+	Name        string  `json:"name,omitempty"`
+	Calls       int     `json:"calls"`
+	Outbound    int     `json:"outbound"`
+	Inbound     int     `json:"inbound"`
+	Internal    int     `json:"internal"`
+	Answered    int     `json:"answered"`
+	Unanswered  int     `json:"unanswered"`
+	AnswerRate  float64 `json:"answer_rate_percent"`
+	OutAnswered int     `json:"outbound_answered"`
+	Forwarded   int     `json:"forwarded_outside"`
+	Transferred int     `json:"transferred"`
+	Legs        int     `json:"legs"`
+	TalkMinutes float64 `json:"talk_minutes"`
+	AvgTalk     float64 `json:"avg_talk_seconds"`
+	AvgRing     float64 `json:"avg_ring_seconds"`
+	// Change is against the month before. Absent when that month is not whole.
+	Change *float64 `json:"change_percent,omitempty"`
+}
+
+func ratio(a, b float64) float64 {
+	if b == 0 {
+		return 0
+	}
+	return round1(a / b)
+}
+
+func (t *tally) totals(key, name string) CallTotals {
+	return CallTotals{Key: key, Name: name, Calls: t.Calls, Outbound: t.Outbound, Inbound: t.Inbound,
+		Internal: t.Internal, Answered: t.Answered, Unanswered: t.Calls - t.Answered,
+		AnswerRate: ratio(100*float64(t.Answered), float64(t.Calls)), OutAnswered: t.OutAnswered,
+		Forwarded: t.Forwarded, Transferred: t.Transferred, Legs: t.Legs,
+		TalkMinutes: round1(t.Talk / 60), AvgTalk: ratio(t.Talk, float64(t.Answered)),
+		AvgRing: ratio(t.Ring, float64(t.RingLegs))}
+}
+
+// rows renders one breakdown: in time order for the ones that are times, and
+// busiest first for the rest.
+func (s *callStats) rows(group string, from, to time.Time, loc *time.Location) []CallTotals {
+	var out []CallTotals
+	for key, t := range s.Groups[group] {
+		name := ""
+		switch group {
+		case "extension", "queue":
+			name = s.Dir.Names[key]
+		case "trunk":
+			name = s.Dir.Trunks[key]
+		}
+		out = append(out, t.totals(key, name))
+	}
+	timed := group == "month" || group == "week" || group == "day" || group == "hour"
+	sort.Slice(out, func(i, j int) bool {
+		if timed || out[i].Calls == out[j].Calls {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].Calls > out[j].Calls
+	})
+	if group == "month" {
+		for i := 1; i < len(out); i++ {
+			prev, err := time.ParseInLocation("2006-01", out[i-1].Key, loc)
+			next := prev.AddDate(0, 1, 0)
+			if err != nil || prev.Before(from) || next.Format("2006-01") != out[i].Key ||
+				next.AddDate(0, 1, 0).After(to) || out[i-1].Calls == 0 {
+				continue
+			}
+			c := round1(100 * float64(out[i].Calls-out[i-1].Calls) / float64(out[i-1].Calls))
+			out[i].Change = &c
+		}
+	}
+	return out
+}
+
+// averages are calls per day and per weekday over the window: every day of it,
+// including ones with no calls.
+func (s *callStats) averages(from, to time.Time, loc *time.Location) (daily, weekday float64) {
+	var days, weekdays, calls, inWeek float64
+	start := from.In(loc)
+	for d := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, loc); d.Before(to); d = d.AddDate(0, 0, 1) {
+		n := 0.0
+		if t := s.Groups["day"][d.Format("2006-01-02")]; t != nil {
+			n = float64(t.Calls)
+		}
+		days++
+		calls += n
+		if d.Weekday() != time.Saturday && d.Weekday() != time.Sunday {
+			weekdays++
+			inWeek += n
+		}
+	}
+	return ratio(calls, days), ratio(inWeek, weekdays)
+}
+
+// busiest names the group's key with the most calls.
+func (s *callStats) busiest(group string) string {
+	best, n := "", -1
+	for k, t := range s.Groups[group] {
+		if t.Calls > n || t.Calls == n && k < best {
+			best, n = k, t.Calls
+		}
+	}
+	return best
+}
+
+// isoSeconds reads 3CX's ISO 8601 duration as seconds.
+func isoSeconds(iso string) float64 {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(iso), "P")
+	if !ok {
+		return 0
+	}
+	total, num := 0.0, ""
+	for _, r := range rest {
+		switch {
+		case r >= '0' && r <= '9' || r == '.':
+			num += string(r)
+			continue
+		case r == 'T':
+			num = ""
+			continue
+		}
+		n, _ := strconv.ParseFloat(num, 64)
+		num = ""
+		switch r {
+		case 'D':
+			total += n * 86400
+		case 'H':
+			total += n * 3600
+		case 'M':
+			total += n * 60
+		case 'S':
+			total += n
+		}
+	}
+	return total
+}

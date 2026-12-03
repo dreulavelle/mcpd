@@ -336,6 +336,26 @@ func TestResolve_EveryToolAcceptsAnAlias(t *testing.T) {
 			_, err := p.listSBCs(context.Background(), sbcArgs{Customer: c})
 			return err
 		},
+		"aggregate_call_history": func(p *Plugin, c string) error {
+			// Cancelling one that does not exist resolves the customer and starts
+			// nothing; the refusal is about the job.
+			_, err := p.startReport(context.Background(), reportArgs{Customer: c, Cancel: "none"})
+			if err != nil && strings.Contains(err.Error(), "has no call report") {
+				return nil
+			}
+			return err
+		},
+		"get_call_report": func(p *Plugin, c string) error {
+			_, err := p.getReport(context.Background(), getReportArgs{Customer: c})
+			if err != nil && strings.Contains(err.Error(), "no call report") {
+				return nil
+			}
+			return err
+		},
+		"get_call_history_check": func(p *Plugin, c string) error {
+			_, err := p.checkCalls(context.Background(), checkCallsArgs{Customer: c})
+			return err
+		},
 		"search_call_history": func(p *Plugin, c string) error {
 			_, err := p.searchCallHistory(context.Background(), callHistoryArgs{Customer: c})
 			return err
@@ -369,7 +389,8 @@ func TestResolve_EveryToolAcceptsAnAlias(t *testing.T) {
 	// anything: the "it reached that customer" half of this test is vacuous
 	// for them, and a tool that quietly joins them would be covered by
 	// nothing.
-	answersWithoutReading := map[string]bool{"get_support_bundle_report": true}
+	answersWithoutReading := map[string]bool{"get_support_bundle_report": true,
+		"get_call_report": true, "aggregate_call_history": true}
 
 	m := plugins.NewManager(slog.New(slog.NewTextHandler(io.Discard, nil)), "test", nil, nil, nil, nil)
 	p, acme, globex := twoOpenCustomers(t)

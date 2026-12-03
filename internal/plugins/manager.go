@@ -36,6 +36,12 @@ func (m *Mounted) Health() Health {
 	return m.health
 }
 
+// Files is the plugin's downloads, when it offers any.
+func (m *Mounted) Files() (FileSource, bool) {
+	f, ok := m.plugin.(FileSource)
+	return f, ok
+}
+
 func (m *Mounted) setHealth(h Health) {
 	m.mu.Lock()
 	m.health = h
