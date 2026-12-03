@@ -268,7 +268,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, into any) e
 	}
 	if err := json.Unmarshal(raw, into); err != nil {
 		return fmt.Errorf("3cx: %s answered with JSON in a shape this integration "+
-			"does not understand: %w", path, err)
+			"does not understand: %w", label(path), err)
 	}
 	return nil
 }
@@ -279,7 +279,7 @@ func (c *Client) read(ctx context.Context, path string, q url.Values, retryAuth 
 		return nil, err
 	}
 	if err := c.limiter.Wait(ctx); err != nil {
-		return nil, c.explainTransport(err, "waiting to read "+path)
+		return nil, c.explainTransport(err, "waiting to read "+label(path))
 	}
 
 	target := c.root + apiPrefix + path
@@ -297,7 +297,7 @@ func (c *Client) read(ctx context.Context, path string, q url.Values, retryAuth 
 	resp, err := c.http.Do(req)
 	if err != nil {
 		c.observe("error", c.now().Sub(started))
-		return nil, c.explainTransport(err, "reading "+path)
+		return nil, c.explainTransport(err, "reading "+label(path))
 	}
 	defer resp.Body.Close()
 
@@ -313,7 +313,14 @@ func (c *Client) read(ctx context.Context, path string, q url.Values, retryAuth 
 		// covers the body as well as the headers, and a large page whose
 		// headers arrived and whose body did not is the exact failure this is
 		// about.
-		return nil, c.explainTransport(err, "reading the response from "+path)
+		return nil, c.explainTransport(err, "reading the response from "+label(path))
+	}
+
+	if resp.StatusCode == http.StatusOK && int64(len(raw)) == limit {
+		// Cut off at our ceiling. Asking for less is what fixes it.
+		c.observe("error", elapsed)
+		return nil, &tooSlow{fmt.Sprintf("3cx: %s answered with more than %s; ask for a "+
+			"shorter time window or fewer rows", label(path), sizeText(limit))}
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized && retryAuth {
@@ -332,7 +339,7 @@ func (c *Client) read(ctx context.Context, path string, q url.Values, retryAuth 
 		// left out for the same reason it is left out of a success: it is the
 		// upstream's, and its sentence is already in the error the caller gets.
 		c.log.DebugContext(ctx, "3cx API call refused", "path", path,
-			"status", resp.StatusCode, "took", elapsed)
+			"top", q.Get("$top"), "skip", q.Get("$skip"), "status", resp.StatusCode, "took", elapsed)
 		return nil, explainRequestFailure(resp.StatusCode, path, raw)
 	}
 	c.observe("ok", elapsed)
@@ -341,7 +348,7 @@ func (c *Client) read(ctx context.Context, path string, q url.Values, retryAuth 
 	// turn on when an assistant reports something that does not match what
 	// somebody sees in the 3CX console. Never the body: a successful body here
 	// is somebody's staff directory and call records.
-	c.log.DebugContext(ctx, "3cx API call", "path", path, "status", resp.StatusCode,
+	c.log.DebugContext(ctx, "3cx API call", "path", path, "top", q.Get("$top"), "skip", q.Get("$skip"), "status", resp.StatusCode,
 		"bytes", len(raw), "took", elapsed)
 	return raw, nil
 }
@@ -382,10 +389,10 @@ func (c *Client) explainTransport(err error, what string) error {
 			"answer on the mcpd Plugins page if the phone system is simply slow to reach",
 			c.root, waited)
 	}
-	return fmt.Errorf("3cx: %s while %s: %s. A large phone system can take longer than "+
+	return &tooSlow{fmt.Sprintf("3cx: %s while %s: %s. A large phone system can take longer than "+
 		"that on a wide question: ask for fewer rows, a shorter time window or one "+
 		"extension, or raise how long to wait for an answer on the mcpd Plugins page",
-		c.root, what, waited)
+		c.root, what, waited)}
 }
 
 // The two things this explanation is shared with that are not reads, and where

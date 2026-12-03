@@ -202,3 +202,34 @@ func TestIntegration_SupportBundle(t *testing.T) {
 		t.Errorf("the files section should list what was read: %+v %v", files.Files, err)
 	}
 }
+
+// The call log against the live system. Logs counts and timings only, never a
+// number or a name. Set THREECX_TEST_SINCE and THREECX_TEST_UNTIL to a window
+// known to hold calls.
+func TestIntegration_CallHistory(t *testing.T) {
+	p := integrationPlugin(t)
+	since, until := os.Getenv("THREECX_TEST_SINCE"), os.Getenv("THREECX_TEST_UNTIL")
+	if since == "" || until == "" {
+		t.Skip("set THREECX_TEST_SINCE and THREECX_TEST_UNTIL to a window known to hold calls")
+	}
+	args := callHistoryArgs{Since: since, Until: until, Limit: 5}
+	for page := range 2 {
+		started := time.Now()
+		r, err := p.searchCallHistory(context.Background(), args)
+		if err != nil {
+			t.Fatalf("page %d after %s: %v", page, time.Since(started), err)
+		}
+		kinds := map[string]int{}
+		for _, c := range r.Calls {
+			kinds[c.Direction+"/"+c.Status]++
+		}
+		t.Logf("page %d: %d rows from %s in %s, kinds %v, truncated %v %q, more %v", page,
+			r.Returned, r.ReadFrom, time.Since(started), kinds, r.Truncated, r.Reason, r.NextCursor != "")
+		if page == 0 && r.Returned == 0 {
+			t.Error("no calls in a window known to hold them")
+		}
+		if args.Cursor = r.NextCursor; args.Cursor == "" {
+			return
+		}
+	}
+}

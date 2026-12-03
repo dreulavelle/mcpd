@@ -92,7 +92,8 @@ func (f *fakePBX) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		serve(w)
 		return
 	}
-	if r.URL.Query().Get("$select") == "" {
+	// The call log report is the one read that cannot name its fields.
+	if r.URL.Query().Get("$select") == "" && !strings.HasPrefix(path, "ReportCallLogData/") {
 		f.t.Errorf("a read reached the fake PBX with no $select: %s", r.URL.RequestURI())
 		w.WriteHeader(http.StatusBadRequest)
 		return

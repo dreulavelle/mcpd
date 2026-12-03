@@ -2,8 +2,13 @@ package threecx
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,27 +28,36 @@ func (p *Plugin) registerHistoryTools(r *plugins.Registry) {
 		Name:  "search_call_history",
 		Title: "Search call records",
 		Description: "Call records, newest first, one row per leg: who rang, who " +
-			"answered, how long. Filter by extension, number, time window or missed only.",
+			"answered, how long. Covers the last 7 days unless given a window. " +
+			"Count legs, not calls: one call can be several rows sharing a call_id.",
 		Idempotent: true,
 	}, p.searchCallHistory)
 }
 
 type callHistoryArgs struct {
-	Customer   string `json:"customer,omitempty" jsonschema:"which customer's phone system, by business name or alias; needed when this instance serves more than one"`
-	System     string `json:"system,omitempty" jsonschema:"which of that customer's phone systems; the id list_customers gives, when it has more than one"`
-	Extension  string `json:"extension,omitempty" jsonschema:"only calls involving this extension, either end"`
-	Number     string `json:"number,omitempty" jsonschema:"only calls involving a phone number containing these digits, either end"`
-	Since      string `json:"since,omitempty" jsonschema:"only calls at or after this time, as 2026-09-01T14:00:00Z or 2026-09-01"`
-	Until      string `json:"until,omitempty" jsonschema:"only calls at or before this time"`
-	MissedOnly bool   `json:"missed_only,omitempty" jsonschema:"only calls that were never answered"`
-	Limit      int    `json:"limit,omitempty" jsonschema:"most records to return; defaults to 50"`
+	Customer      string `json:"customer,omitempty" jsonschema:"which customer's phone system, by business name or alias; needed when this instance serves more than one"`
+	System        string `json:"system,omitempty" jsonschema:"which of that customer's phone systems; the id list_customers gives, when it has more than one"`
+	Extension     string `json:"extension,omitempty" jsonschema:"only calls involving this extension, either end"`
+	FromExtension string `json:"from_extension,omitempty" jsonschema:"only calls this extension made"`
+	ToExtension   string `json:"to_extension,omitempty" jsonschema:"only calls sent to this extension, queue or ring group number"`
+	Number        string `json:"number,omitempty" jsonschema:"only calls involving a phone number containing these digits, either end"`
+	Direction     string `json:"direction,omitempty" jsonschema:"inbound, outbound or internal"`
+	Since         string `json:"since,omitempty" jsonschema:"only calls at or after this time, as 2026-09-01T14:00:00Z or 2026-09-01"`
+	Until         string `json:"until,omitempty" jsonschema:"only calls at or before this time; a date alone includes that whole day"`
+	Timezone      string `json:"timezone,omitempty" jsonschema:"zone for times without an offset, as America/New_York; defaults to UTC"`
+	MissedOnly    bool   `json:"missed_only,omitempty" jsonschema:"only calls that were never answered"`
+	Sort          string `json:"sort,omitempty" jsonschema:"newest (default) or oldest first"`
+	Limit         int    `json:"limit,omitempty" jsonschema:"most records to return; defaults to 50"`
+	Cursor        string `json:"cursor,omitempty" jsonschema:"next_cursor from the last answer, with the same other arguments, for the rows after it"`
 }
 
 // CallRow is one leg of one call.
 type CallRow struct {
 	At       string `json:"at"`
 	Ended    string `json:"ended,omitempty"`
+	CallID   string `json:"call_id,omitempty"`
 	TalkTime string `json:"talk_time"`
+	RingTime string `json:"ring_time,omitempty"`
 	Answered bool   `json:"answered"`
 	// From and To are "who rang" and "who it reached", rather than src and
 	// dst, because the direction is what a person is actually reading for.
@@ -54,6 +68,7 @@ type CallRow struct {
 	ToName      string `json:"to_name,omitempty"`
 	ToOutside   bool   `json:"to_outside"`
 	Direction   string `json:"direction"`
+	Status      string `json:"status,omitempty"`
 }
 
 // CallHistoryResult is a page of call records.
@@ -66,17 +81,203 @@ type CallHistoryResult struct {
 	Returned int       `json:"returned"`
 	Answered int       `json:"answered"`
 	Missed   int       `json:"missed"`
+	// The window actually asked about, so nothing found is nothing found *there*.
+	From string `json:"window_from"`
+	To   string `json:"window_to"`
+	// ReadFrom is which of 3CX's two call records answered.
+	ReadFrom   string `json:"read_from"`
+	NextCursor string `json:"next_cursor,omitempty"`
+	Note       string `json:"note,omitempty"`
 	truncation
 }
 
-// callFields is what a call record may contain. Deliberately no SrcRecId or
-// DstRecId: the recording identifiers lead somewhere a summary has no business
-// going.
-const callFields = "SegmentId,SegmentStartTime,SegmentEndTime,CallTime,CallAnswered," +
-	"SrcDn,SrcDisplayName,SrcCallerNumber,SrcExternal," +
-	"DstDn,DstDisplayName,DstCallerNumber,DstExternal"
+const (
+	defaultCalls = 50
+	// defaultCallWindow is what a search with no dates covers. An unbounded one
+	// has the phone system read its whole history, which a busy one cuts off.
+	defaultCallWindow = 7 * 24 * time.Hour
+	// Slices: where a walk starts, how far one is narrowed when the phone system
+	// cannot answer it in time, and how wide quiet stretches let it grow.
+	// A slice is read whole, so it starts small and grows only while reads stay
+	// quick.
+	firstSlice = time.Hour
+	minSlice   = 5 * time.Minute
+	maxSlice   = 24 * time.Hour
+	quickRead  = 5 * time.Second
+	// callSearchBudget is when a search stops starting new slices and hands
+	// back a cursor: a model's client gives up on a call long before a quarter
+	// of calls has been walked.
+	callSearchBudget = 45 * time.Second
+	// maxViewPages bounds how far the old view is read past rows outside the
+	// window, which it cannot filter to more finely than a day.
+	maxViewPages = 20
+)
 
-const defaultCalls = 50
+// callLogPath is the console's call log report over one closed window.
+//
+// Every parameter is required and has to be in this order; leaving the function
+// name or one of them off is a 404 that names nothing, which is what an earlier
+// version of this integration took for the report not existing. The time-of-day
+// filter is off (type 0) and given the whole day anyway, because empty strings
+// there return no rows at all, as a clean 200.
+func callLogPath(from, to time.Time) string {
+	const layout = "2006-01-02T15:04:05.000Z"
+	return fmt.Sprintf("ReportCallLogData/Pbx.GetCallLogData(periodFrom=%s,periodTo=%s,"+
+		"sourceType=0,sourceFilter='',destinationType=0,destinationFilter='',callsType=0,"+
+		"callTimeFilterType=0,callTimeFilterFrom='00:00:00',callTimeFilterTo='23:59:59',"+
+		"hidePcalls=false)", from.UTC().Format(layout), to.UTC().Format(layout))
+}
+
+// callWindow is the half-open stretch of time a search covers.
+type callWindow struct{ from, to time.Time }
+
+// callWindowOf reads the caller's times. A date is a day in the caller's zone,
+// so the day a clock changes is 23 or 25 hours long, as it was.
+func callWindowOf(args callHistoryArgs, now time.Time) (callWindow, error) {
+	loc := time.UTC
+	if tz := strings.TrimSpace(args.Timezone); tz != "" {
+		var err error
+		if loc, err = time.LoadLocation(tz); err != nil || tz == "Local" {
+			return callWindow{}, fmt.Errorf("timezone %q is not one this host knows; write it as America/New_York", tz)
+		}
+	}
+	read := func(field, value string) (at time.Time, day bool, err error) {
+		value = strings.TrimSpace(value)
+		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
+			if at, err := time.ParseInLocation(layout, value, loc); err == nil {
+				return at, layout == "2006-01-02", nil
+			}
+		}
+		return time.Time{}, false, fmt.Errorf("%s %q is not a timestamp; write it as 2026-09-01T14:00:00Z or 2026-09-01", field, value)
+	}
+	w := callWindow{to: now.Truncate(time.Millisecond).Add(time.Millisecond)}
+	if strings.TrimSpace(args.Until) != "" {
+		at, day, err := read("until", args.Until)
+		switch {
+		case err != nil:
+			return callWindow{}, err
+		case day:
+			w.to = at.AddDate(0, 0, 1)
+		default:
+			w.to = at.Truncate(time.Millisecond).Add(time.Millisecond)
+		}
+	}
+	w.from = w.to.Add(-defaultCallWindow)
+	if strings.TrimSpace(args.Since) != "" {
+		at, _, err := read("since", args.Since)
+		if err != nil {
+			return callWindow{}, err
+		}
+		w.from = at
+	}
+	if !w.from.Before(w.to) {
+		return callWindow{}, fmt.Errorf("since is not before until, so the window is empty")
+	}
+	// Nothing has happened yet after now, and a walk newest-first would spend
+	// its time asking about it.
+	if soon := now.Add(time.Minute).Truncate(time.Millisecond); w.to.After(soon) && w.from.Before(soon) {
+		w.to = soon
+	}
+	return w, nil
+}
+
+// callCursor is where a search left off: the rest of the window, and how far
+// into its first slice.
+type callCursor struct {
+	// For ties it to the phone system and the question, because an offset into
+	// one filter's rows means nothing under another's.
+	For  string    `json:"f"`
+	From time.Time `json:"a"`
+	To   time.Time `json:"b"`
+	// The slice being read when the search stopped, when part way through one.
+	SliceFrom time.Time `json:"c"`
+	SliceTo   time.Time `json:"d"`
+	Skip      int       `json:"s"`
+}
+
+func cursorFor(systemID, filter string, oldest bool, args callHistoryArgs) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%q %q %v %q %q %q", systemID, filter, oldest,
+		args.Since, args.Until, args.Timezone)))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (c callCursor) encode() string {
+	raw, _ := json.Marshal(c)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func readCursor(s, want string) (callCursor, error) {
+	var c callCursor
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(s))
+	if err == nil {
+		err = json.Unmarshal(raw, &c)
+	}
+	if err != nil || c.Skip < 0 {
+		return c, fmt.Errorf("cursor is not one this tool gave out; pass next_cursor exactly as it was returned")
+	}
+	if c.For != want {
+		return c, fmt.Errorf("cursor belongs to a different search; repeat the arguments it came from, or leave it out to start again")
+	}
+	return c, nil
+}
+
+// callFilter is the caller's narrowing as OData, so the PBX does it.
+func callFilter(args callHistoryArgs) (string, error) {
+	var out []string
+	either := func(format, v string) {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, strings.ReplaceAll(format, "?", odataString(v)))
+		}
+	}
+	either("(SourceDn eq ? or DestinationDn eq ?)", args.Extension)
+	either("SourceDn eq ?", args.FromExtension)
+	either("DestinationDn eq ?", args.ToExtension)
+	either("(contains(SourceCallerId,?) or contains(DestinationCallerId,?))", args.Number)
+	switch d := strings.ToLower(strings.TrimSpace(args.Direction)); d {
+	case "", "all":
+	case "inbound", "outbound", "internal":
+		// Contains, because a queue's inbound calls are "Inbound Queue".
+		out = append(out, fmt.Sprintf("contains(Direction,'%s')", strings.ToUpper(d[:1])+d[1:]))
+	default:
+		return "", fmt.Errorf("direction %q is not one of inbound, outbound or internal", args.Direction)
+	}
+	if args.MissedOnly {
+		out = append(out, "Answered eq false")
+	}
+	return strings.Join(out, " and "), nil
+}
+
+type callRecord struct {
+	Cdr       string `json:"CdrId"`
+	Main      string `json:"MainCallHistoryId"`
+	Start     string `json:"StartTime"`
+	Direction string `json:"Direction"`
+	Status    string `json:"Status"`
+	Answered  bool   `json:"Answered"`
+	Ringing   string `json:"RingingDuration"`
+	Talking   string `json:"TalkingDuration"`
+	SrcDn     string `json:"SourceDn"`
+	SrcName   string `json:"SourceDisplayName"`
+	SrcNumber string `json:"SourceCallerId"`
+	DstDn     string `json:"DestinationDn"`
+	DstName   string `json:"DestinationDisplayName"`
+	DstNumber string `json:"DestinationCallerId"`
+}
+
+func (c callRecord) row() CallRow {
+	row := CallRow{
+		At: c.Start, CallID: c.Main, TalkTime: isoDuration(c.Talking), Answered: c.Answered,
+		From: firstNonBlank(c.SrcNumber, c.SrcDn), FromName: c.SrcName,
+		To: firstNonBlank(c.DstNumber, c.DstDn), ToName: c.DstName,
+		Direction: strings.ToLower(c.Direction), Status: c.Status,
+	}
+	if c.Ringing != "" {
+		row.RingTime = isoDuration(c.Ringing)
+	}
+	row.FromOutside = strings.HasPrefix(row.Direction, "inbound")
+	row.ToOutside = strings.HasPrefix(row.Direction, "outbound")
+	return row
+}
 
 func (p *Plugin) searchCallHistory(ctx context.Context, args callHistoryArgs) (CallHistoryResult, error) {
 	acct, err := p.resolve(args.Customer, args.System)
@@ -88,98 +289,287 @@ func (p *Plugin) searchCallHistory(ctx context.Context, args callHistoryArgs) (C
 		limit = defaultCalls
 	}
 	limit = p.limitOf(limit)
+	filter, err := callFilter(args)
+	if err != nil {
+		return CallHistoryResult{}, err
+	}
+	var oldest bool
+	switch strings.ToLower(strings.TrimSpace(args.Sort)) {
+	case "", "newest":
+	case "oldest":
+		oldest = true
+	default:
+		return CallHistoryResult{}, fmt.Errorf("sort %q is not newest or oldest", args.Sort)
+	}
+	now := acct.client.now()
+	w, err := callWindowOf(args, now)
+	if err != nil {
+		return CallHistoryResult{}, err
+	}
+	out := CallHistoryResult{Source: acct.source(), Calls: []CallRow{}, ReadFrom: "ReportCallLogData"}
+	id := cursorFor(acct.id, filter, oldest, args)
+	cur := callCursor{For: id, From: w.from, To: w.to}
+	if args.Cursor != "" {
+		if cur, err = readCursor(args.Cursor, id); err != nil {
+			return CallHistoryResult{}, err
+		}
+	}
+	out.From, out.To = cur.From.UTC().Format(time.RFC3339), cur.To.UTC().Format(time.RFC3339)
 
-	// Built as OData filters so the PBX does the narrowing. Pulling everything
-	// and filtering here would be slower, larger, and would put call records
-	// this caller never asked for through the process.
-	var filters []string
-	if ext := strings.TrimSpace(args.Extension); ext != "" {
-		lit := odataString(ext)
-		filters = append(filters, fmt.Sprintf("(SrcDn eq %s or DstDn eq %s)", lit, lit))
+	rows, next, why, err := walkCalls(ctx, acct.client, filter, oldest, cur, limit)
+	if missing(err) && args.Cursor == "" {
+		return p.searchCallView(ctx, acct, args, w, oldest, limit, out)
 	}
-	if num := strings.TrimSpace(args.Number); num != "" {
-		lit := odataString(num)
-		filters = append(filters, fmt.Sprintf("(contains(SrcCallerNumber,%s) or contains(DstCallerNumber,%s))", lit, lit))
-	}
-	// Time bounds. The view refuses a comparison against a timestamp literal
-	// with a bare 500 (see docs/3cx.md) but accepts the date() function, so the
-	// window is pushed to the PBX at day granularity and the exact bound is
-	// applied to what comes back. A caller asking for the last two hours gets
-	// today's calls fetched and the earlier ones dropped here.
-	since, haveSince, err := parseTime("since", args.Since)
 	if err != nil {
-		return CallHistoryResult{}, err
+		return CallHistoryResult{}, acct.call(err)
 	}
-	if haveSince {
-		filters = append(filters, "date(SegmentStartTime) ge "+since.Format("2006-01-02"))
+	for _, r := range rows {
+		out.add(r.row())
 	}
-	until, haveUntil, err := parseTime("until", args.Until)
-	if err != nil {
-		return CallHistoryResult{}, err
+	if next != nil {
+		out.NextCursor = next.encode()
 	}
-	if haveUntil {
-		filters = append(filters, "date(SegmentStartTime) le "+until.Format("2006-01-02"))
+	kept := len(out.Calls)
+	out.Calls, out.truncation = bound(out.Calls, why)
+	if len(out.Calls) < kept {
+		// The size ceiling cut rows the cursor is already past, so following it
+		// would skip them without a word.
+		out.NextCursor = ""
+		out.Note = "fewer rows fitted than were read, so there is no cursor; ask again with a lower limit"
+		out.recount()
+	}
+	out.Returned = len(out.Calls)
+	acct.note(nil)
+	return out, nil
+}
+
+func (r *CallHistoryResult) add(row CallRow) {
+	if row.Answered {
+		r.Answered++
+	} else {
+		r.Missed++
+	}
+	r.Calls = append(r.Calls, row)
+}
+
+func (r *CallHistoryResult) recount() {
+	calls := r.Calls
+	r.Calls, r.Answered, r.Missed = nil, 0, 0
+	for _, c := range calls {
+		r.add(c)
+	}
+}
+
+// walkCalls reads up to limit rows of the window, a slice of it at a time from
+// the end the caller wants first.
+//
+// Slices because the phone system's own front end cuts a request off at sixty
+// seconds and no setting here can change that. Ten rows of a quarter then costs
+// a day's read rather than the quarter's; a slice that is still too much is
+// halved, and a quiet stretch widens the next one. Slices do not overlap --
+// each ends a millisecond before the next begins -- so no row is read twice.
+func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur callCursor, limit int) ([]callRecord, *callCursor, string, error) {
+	started := c.now()
+	order := "StartTime desc,CdrId desc"
+	if oldest {
+		order = "StartTime asc,CdrId asc"
+	}
+	var rows []callRecord
+	width := firstSlice
+	for cur.From.Before(cur.To) {
+		lo, hi, skip := cur.From, cur.To, cur.Skip
+		switch {
+		case !cur.SliceTo.IsZero():
+			lo, hi = cur.SliceFrom, cur.SliceTo
+			width = hi.Sub(lo)
+		case oldest && hi.Sub(lo) > width:
+			hi = lo.Add(width)
+		case hi.Sub(lo) > width:
+			lo = hi.Add(-width)
+		}
+		if c.now().Sub(started) > callSearchBudget {
+			return rows, &cur, "the search ran out of time part way through the window; pass next_cursor to go on", nil
+		}
+		want := limit - len(rows)
+		asked := c.now()
+		got, err := readCallPage(ctx, c, filter, order, lo, hi, skip, want)
+		if isTooSlow(err) && ctx.Err() == nil && skip == 0 && hi.Sub(lo) > minSlice {
+			width = max(hi.Sub(lo)/4, minSlice)
+			cur.SliceFrom, cur.SliceTo = time.Time{}, time.Time{}
+			c.log.DebugContext(ctx, "3cx call log slice too slow; narrowing", "from", lo, "to", hi, "next", width)
+			if c.now().Sub(started) > callSearchBudget && len(rows) == 0 {
+				return nil, nil, "", err
+			}
+			continue
+		}
+		if err != nil {
+			if len(rows) > 0 && ctx.Err() == nil {
+				return rows, &cur, "a later read failed, so these are not all of the window: " + plugins.Explain(err).Error(), nil
+			}
+			return nil, nil, "", err
+		}
+		rows = append(rows, got...)
+		if len(got) == want {
+			cur.SliceFrom, cur.SliceTo, cur.Skip = lo, hi, skip+len(got)
+			if len(rows) >= limit {
+				return rows, &cur, "the listing filled up; pass next_cursor for the rows after these", nil
+			}
+			continue
+		}
+		// The slice is spent.
+		if oldest {
+			cur.From = hi
+		} else {
+			cur.To = lo
+		}
+		cur.SliceFrom, cur.SliceTo, cur.Skip = time.Time{}, time.Time{}, 0
+		if c.now().Sub(asked) < quickRead {
+			width = min(width*2, maxSlice)
+		}
+	}
+	return rows, nil, "", nil
+}
+
+func readCallPage(ctx context.Context, c *Client, filter, order string, lo, hi time.Time, skip, top int) ([]callRecord, error) {
+	// No $select: this report answers one with a 500. callRecord is what limits
+	// what is kept, and it has no recording, transcription or summary.
+	//
+	// And no $top or $skip. The report takes its page first, then filters and
+	// sorts only what is left: a hundred rows of an hour holding 480 outbound
+	// ones answered 18 and looked complete, and oldest-first began near the end.
+	q := url.Values{"$orderby": {order}}
+	if filter != "" {
+		q.Set("$filter", filter)
+	}
+	// A pointer, so a 200 without the list is a failure rather than no calls.
+	var body struct {
+		Value *[]callRecord `json:"value"`
+	}
+	if err := c.get(ctx, callLogPath(lo, hi.Add(-time.Millisecond)), q, &body); err != nil {
+		return nil, err
+	}
+	if body.Value == nil {
+		return nil, fmt.Errorf("3cx: the call log answered without a list of calls, " +
+			"so this is a failed read rather than an empty one")
+	}
+	rows := *body.Value
+	rows = rows[min(skip, len(rows)):]
+	return rows[:min(top, len(rows))], nil
+}
+
+// viewFields is what a record of the old view may contain. No SrcRecId or
+// DstRecId: the recording identifiers lead somewhere a summary has no business
+// going.
+const viewFields = "SegmentId,SegmentStartTime,SegmentEndTime,CallTime,CallAnswered," +
+	"SrcDn,SrcDisplayName,SrcCallerNumber,SrcExternal," +
+	"DstDn,DstDisplayName,DstCallerNumber,DstExternal"
+
+type viewRecord struct {
+	Start     string `json:"SegmentStartTime"`
+	End       string `json:"SegmentEndTime"`
+	CallTime  string `json:"CallTime"`
+	Answered  bool   `json:"CallAnswered"`
+	SrcDn     string `json:"SrcDn"`
+	SrcName   string `json:"SrcDisplayName"`
+	SrcNumber string `json:"SrcCallerNumber"`
+	SrcExt    bool   `json:"SrcExternal"`
+	DstDn     string `json:"DstDn"`
+	DstName   string `json:"DstDisplayName"`
+	DstNumber string `json:"DstCallerNumber"`
+	DstExt    bool   `json:"DstExternal"`
+}
+
+func (c viewRecord) row() CallRow {
+	row := CallRow{
+		At: c.Start, Ended: c.End, TalkTime: isoDuration(c.CallTime), Answered: c.Answered,
+		From: firstNonBlank(c.SrcNumber, c.SrcDn), FromName: c.SrcName, FromOutside: c.SrcExt,
+		To: firstNonBlank(c.DstNumber, c.DstDn), ToName: c.DstName, ToOutside: c.DstExt,
+	}
+	switch {
+	case c.SrcExt && !c.DstExt:
+		row.Direction = "inbound"
+	case !c.SrcExt && c.DstExt:
+		row.Direction = "outbound"
+	case !c.SrcExt && !c.DstExt:
+		row.Direction = "internal"
+	default:
+		row.Direction = "external"
+	}
+	return row
+}
+
+// searchCallView answers from CallHistoryView, for a build with no call log
+// report. Never because the report came back empty: newer builds leave the view
+// behind, so its rows there are old and its silence says nothing.
+//
+// The view refuses a comparison with a timestamp but accepts date(), so the PBX
+// narrows to days and the exact window is applied here -- to every page, until
+// enough rows are *inside* it. Applying it to one page of the newest rows of
+// the last day is how a window with calls in it came back as none.
+func (p *Plugin) searchCallView(ctx context.Context, acct *account, args callHistoryArgs, w callWindow, oldest bool, limit int, out CallHistoryResult) (CallHistoryResult, error) {
+	out.ReadFrom = "CallHistoryView"
+	out.Note = "this phone system does not offer the call log report, so this is its older call view. " +
+		"Newer versions stop filling that view, so nothing found here does not mean no calls happened"
+	last := w.to.Add(-time.Millisecond)
+	filters := []string{
+		"date(SegmentStartTime) ge " + w.from.UTC().Format("2006-01-02"),
+		"date(SegmentStartTime) le " + last.UTC().Format("2006-01-02"),
+	}
+	add := func(format, v string) {
+		if v = strings.TrimSpace(v); v != "" {
+			filters = append(filters, strings.ReplaceAll(format, "?", odataString(v)))
+		}
+	}
+	add("(SrcDn eq ? or DstDn eq ?)", args.Extension)
+	add("SrcDn eq ?", args.FromExtension)
+	add("DstDn eq ?", args.ToExtension)
+	add("(contains(SrcCallerNumber,?) or contains(DstCallerNumber,?))", args.Number)
+	switch strings.ToLower(strings.TrimSpace(args.Direction)) {
+	case "inbound":
+		filters = append(filters, "SrcExternal eq true and DstExternal eq false")
+	case "outbound":
+		filters = append(filters, "SrcExternal eq false and DstExternal eq true")
+	case "internal":
+		filters = append(filters, "SrcExternal eq false and DstExternal eq false")
 	}
 	if args.MissedOnly {
 		filters = append(filters, "CallAnswered eq false")
 	}
-
-	q := url.Values{"$select": {callFields}, "$orderby": {"SegmentStartTime desc"}}
-	if len(filters) > 0 {
-		q.Set("$filter", strings.Join(filters, " and "))
+	order := "SegmentStartTime desc"
+	if oldest {
+		order = "SegmentStartTime asc"
 	}
-
-	type record struct {
-		Start     string `json:"SegmentStartTime"`
-		End       string `json:"SegmentEndTime"`
-		CallTime  string `json:"CallTime"`
-		Answered  bool   `json:"CallAnswered"`
-		SrcDn     string `json:"SrcDn"`
-		SrcName   string `json:"SrcDisplayName"`
-		SrcNumber string `json:"SrcCallerNumber"`
-		SrcExt    bool   `json:"SrcExternal"`
-		DstDn     string `json:"DstDn"`
-		DstName   string `json:"DstDisplayName"`
-		DstNumber string `json:"DstCallerNumber"`
-		DstExt    bool   `json:"DstExternal"`
-	}
-	got, err := list[record](ctx, acct.client, "CallHistoryView", q, limit)
-	if err != nil {
-		return CallHistoryResult{}, acct.call(err)
-	}
-
-	out := CallHistoryResult{Calls: make([]CallRow, 0, len(got.Rows))}
-	for _, c := range got.Rows {
-		if start, err := time.Parse(time.RFC3339, c.Start); err == nil {
-			if haveSince && start.Before(since) || haveUntil && start.After(until) {
+	q := url.Values{"$select": {viewFields}, "$filter": {strings.Join(filters, " and ")},
+		"$orderby": {order}, "$top": {fmt.Sprint(pageSize)}}
+	why := "the search stopped part way through the window; ask for a narrower one"
+read:
+	for n := range maxViewPages {
+		q.Set("$skip", fmt.Sprint(n*pageSize))
+		var got page[viewRecord]
+		if err := acct.client.get(ctx, "CallHistoryView", q, &got); err != nil {
+			return CallHistoryResult{}, acct.call(err)
+		}
+		for _, r := range got.Value {
+			if at, err := time.Parse(time.RFC3339, r.Start); err == nil && (at.Before(w.from) || !at.Before(w.to)) {
 				continue
 			}
+			if len(out.Calls) == limit {
+				why = reasonMaybeCount
+				break read
+			}
+			out.add(r.row())
 		}
-		row := CallRow{
-			At: c.Start, Ended: c.End, TalkTime: isoDuration(c.CallTime), Answered: c.Answered,
-			From: firstNonBlank(c.SrcNumber, c.SrcDn), FromName: c.SrcName, FromOutside: c.SrcExt,
-			To: firstNonBlank(c.DstNumber, c.DstDn), ToName: c.DstName, ToOutside: c.DstExt,
+		if len(got.Value) < pageSize {
+			why = ""
+			break
 		}
-		switch {
-		case c.SrcExt && !c.DstExt:
-			row.Direction = "inbound"
-		case !c.SrcExt && c.DstExt:
-			row.Direction = "outbound"
-		case !c.SrcExt && !c.DstExt:
-			row.Direction = "internal"
-		default:
-			row.Direction = "external"
-		}
-		if c.Answered {
-			out.Answered++
-		} else {
-			out.Missed++
-		}
-		out.Calls = append(out.Calls, row)
 	}
-	out.Calls, out.truncation = bound(out.Calls, got.reason())
+	kept := len(out.Calls)
+	out.Calls, out.truncation = bound(slices.Clip(out.Calls), why)
+	if len(out.Calls) < kept {
+		out.recount()
+	}
 	out.Returned = len(out.Calls)
 	acct.note(nil)
-	out.Source = acct.source()
 	return out, nil
 }

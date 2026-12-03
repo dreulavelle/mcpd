@@ -471,57 +471,6 @@ func TestSearchEvents_FillsTemplates(t *testing.T) {
 	}
 }
 
-// Call records read as who rang whom, with the direction worked out, and the
-// filters travel upstream as OData with the values escaped.
-func TestSearchCallHistory_ReadsAsCalls(t *testing.T) {
-	fx := acmeFixtures()
-	fx["CallHistoryView"] = collection(2,
-		`{"SegmentId":1,"SegmentStartTime":"2026-09-03T10:00:00Z","SegmentEndTime":"2026-09-03T10:02:13Z","CallTime":"PT2M13.5S","CallAnswered":true,
-		  "SrcDn":"","SrcDisplayName":"Outside caller","SrcCallerNumber":"15551234567","SrcExternal":true,"DstDn":"100","DstDisplayName":"Alice","DstCallerNumber":"100","DstExternal":false,"SrcRecId":77}`,
-		`{"SegmentId":2,"SegmentStartTime":"2026-09-03T09:00:00Z","CallTime":"PT0S","CallAnswered":false,
-		  "SrcDn":"101","SrcDisplayName":"Bob","SrcCallerNumber":"101","SrcExternal":false,"DstDn":"","DstCallerNumber":"15559876543","DstExternal":true}`)
-	p, f := toolPlugin(t, fx)
-	res, err := p.searchCallHistory(context.Background(), callHistoryArgs{Extension: "10'0", Number: "555", Since: "2026-09-01", MissedOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Returned != 2 || res.Answered != 1 || res.Missed != 1 {
-		t.Errorf("counts: %+v", res)
-	}
-	in := res.Calls[0]
-	if in.Direction != "inbound" || in.From != "15551234567" || in.To != "100" || in.ToName != "Alice" || in.TalkTime != "2m13s" {
-		t.Errorf("inbound call: %+v", in)
-	}
-	if res.Calls[1].Direction != "outbound" || res.Calls[1].TalkTime != "0s" {
-		t.Errorf("outbound call: %+v", res.Calls[1])
-	}
-	mustNotContain(t, res, "SrcRecId", "77")
-
-	// The PBX was asked at day granularity; the exact bound is applied here, so
-	// a window starting at 09:30 drops the 09:00 call the day filter let through.
-	narrowed, err := p.searchCallHistory(context.Background(), callHistoryArgs{Since: "2026-09-03T09:30:00Z"})
-	if err != nil || narrowed.Returned != 1 || narrowed.Calls[0].At != "2026-09-03T10:00:00Z" {
-		t.Errorf("the exact time bound should drop the earlier call: %+v %v", narrowed, err)
-	}
-	last := f.seen[len(f.seen)-2]
-	for _, want := range []string{"SrcDn+eq+%2710%27%270%27", "contains%28SrcCallerNumber%2C%27555%27%29", "date%28SegmentStartTime%29+ge+2026-09-01", "CallAnswered+eq+false"} {
-		if !strings.Contains(last, want) {
-			t.Errorf("the request should carry %s, got %s", want, last)
-		}
-	}
-
-	// And it asks for no count. Call history is a view over every leg of every
-	// call the system has ever handled, and $count makes the phone system
-	// count all of them before it answers the first page -- which is what a
-	// search of one extension's calls was timing out on. The result reports no
-	// total, so nothing here was reading it.
-	for _, seen := range f.seen {
-		if strings.Contains(seen, "CallHistoryView") && strings.Contains(seen, "%24count") {
-			t.Errorf("a call history search should not ask the phone system to count: %s", seen)
-		}
-	}
-}
-
 // Ring groups, queues and receptionists read with their members as phrases and
 // their overflow as a destination.
 func TestGroupTools_ReadMembers(t *testing.T) {

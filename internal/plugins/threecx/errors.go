@@ -83,6 +83,26 @@ func missing(err error) bool {
 	return errors.As(err, &n)
 }
 
+// tooSlow is a read that ran out of time, on either side. A type because it is
+// the one failure a smaller question fixes, so a search can ask one.
+type tooSlow struct{ text string }
+
+func (t *tooSlow) Error() string { return t.text }
+
+func isTooSlow(err error) bool {
+	var t *tooSlow
+	return errors.As(err, &t)
+}
+
+// label shortens a parameterised function to its name, so an error names what
+// was read without eleven parameters in the middle of the sentence.
+func label(path string) string {
+	if i := strings.Index(path, "("); i > 0 && strings.Contains(path[:i], "/Pbx.") {
+		return path[:i]
+	}
+	return path
+}
+
 // unknownProperty is a $select naming a field this build of 3CX does not have.
 //
 // A type rather than a sentence, for the same reason as notOffered: "this
@@ -130,6 +150,7 @@ var unknownPropertyPattern = regexp.MustCompile(
 // which is a configuration fix; 404 on an allow-listed path is a build too old
 // to offer it.
 func explainRequestFailure(status int, path string, body []byte) error {
+	path = label(path)
 	switch status {
 	case 401:
 		return fmt.Errorf("3cx: the phone system no longer accepts our sign-in " +
@@ -166,12 +187,12 @@ func explainRequestFailure(status int, path string, body []byte) error {
 	// whole day in 50, and is cut off at 60 with this status; no timeout on our
 	// side can change that, because the limit is theirs.
 	if status == 502 || status == 503 || status == 504 {
-		return fmt.Errorf("3cx: the phone system took too long over %s and its own "+
+		return &tooSlow{fmt.Sprintf("3cx: the phone system took too long over %s and its own "+
 			"front end cut the request off (HTTP %d). The address is fine and nothing "+
 			"is broken -- the query is more than this system can answer in the time it "+
 			"allows itself. Ask for less: a narrower time window is what helps most, "+
 			"then fewer rows. Filtering by extension or number alone does not, because "+
-			"the phone system reads the whole history before it filters", path, status)
+			"the phone system reads the whole history before it filters", path, status)}
 	}
 	if status >= 500 {
 		return fmt.Errorf("3cx: the phone system failed answering %s: %s", path, summarise(status, body))

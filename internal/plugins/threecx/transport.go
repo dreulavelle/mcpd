@@ -50,7 +50,16 @@ type rule struct {
 	// support bundle zip. There is nothing to project, so $select is not
 	// required of it -- and nothing else may claim this exemption.
 	raw bool
+	// whole marks the call log report, which answers a $select with a bare 500.
+	// Its entity carries no credential, and what it does carry that must not go
+	// further -- the recording's address -- is dropped by decoding into a struct
+	// without it. $select and $expand are refused rather than merely absent, and
+	// a filter or an order still may not name a credential.
+	whole bool
 }
+
+// stamp is a UTC timestamp as callLogPath writes one.
+const stamp = `\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z`
 
 // allowed is the complete set of OData reads this integration may make.
 // Everything else under the API root is refused before it reaches the network.
@@ -59,55 +68,62 @@ type rule struct {
 var allowed = []rule{
 	// Who is shut out, and what is standing between a remote handset and the
 	// system.
-	{regexp.MustCompile(`^Blocklist$`), "listing blocked and allowed addresses", false},
-	{regexp.MustCompile(`^BlackListNumbers$`), "listing blocked caller IDs", false},
-	{regexp.MustCompile(`^Sbcs$`), "listing session border controllers", false},
-	{regexp.MustCompile(`^EmergencyGeoLocations$`), "naming an emergency location", false},
+	{regexp.MustCompile(`^Blocklist$`), "listing blocked and allowed addresses", false, false},
+	{regexp.MustCompile(`^BlackListNumbers$`), "listing blocked caller IDs", false, false},
+	{regexp.MustCompile(`^Sbcs$`), "listing session border controllers", false, false},
+	{regexp.MustCompile(`^EmergencyGeoLocations$`), "naming an emergency location", false, false},
 
 	// What state the system is in.
-	{regexp.MustCompile(`^SystemStatus$`), "reading the system's status", false},
-	{regexp.MustCompile(`^LicenseStatus$`), "reading the licence", false},
-	{regexp.MustCompile(`^Services$`), "listing the system's own services", false},
-	{regexp.MustCompile(`^ActiveCalls$`), "listing calls in progress", false},
-	{regexp.MustCompile(`^EventLogs$`), "searching the event log", false},
+	{regexp.MustCompile(`^SystemStatus$`), "reading the system's status", false, false},
+	{regexp.MustCompile(`^LicenseStatus$`), "reading the licence", false, false},
+	{regexp.MustCompile(`^Services$`), "listing the system's own services", false, false},
+	{regexp.MustCompile(`^ActiveCalls$`), "listing calls in progress", false, false},
+	{regexp.MustCompile(`^EventLogs$`), "searching the event log", false, false},
 
 	// Extensions and the handsets on them.
-	{regexp.MustCompile(`^Users$`), "listing extensions", false},
-	{regexp.MustCompile(`^Users\(\d+\)$`), "reading one extension", false},
-	{regexp.MustCompile(`^DeviceInfos$`), "listing provisioned handsets", false},
+	{regexp.MustCompile(`^Users$`), "listing extensions", false, false},
+	{regexp.MustCompile(`^Users\(\d+\)$`), "reading one extension", false, false},
+	{regexp.MustCompile(`^DeviceInfos$`), "listing provisioned handsets", false, false},
 
 	// Where calls come in and go out.
-	{regexp.MustCompile(`^Trunks$`), "listing trunks and their numbers", false},
-	{regexp.MustCompile(`^InboundRules$`), "listing where each number rings", false},
-	{regexp.MustCompile(`^OutboundRules$`), "listing outbound dialling rules", false},
-	{regexp.MustCompile(`^Peers$`), "listing everything that has a number", false},
+	{regexp.MustCompile(`^Trunks$`), "listing trunks and their numbers", false, false},
+	{regexp.MustCompile(`^InboundRules$`), "listing where each number rings", false, false},
+	{regexp.MustCompile(`^OutboundRules$`), "listing outbound dialling rules", false, false},
+	{regexp.MustCompile(`^Peers$`), "listing everything that has a number", false, false},
 
 	// The things a call can land on.
-	{regexp.MustCompile(`^RingGroups$`), "listing ring groups", false},
-	{regexp.MustCompile(`^Queues$`), "listing call queues", false},
-	{regexp.MustCompile(`^Receptionists$`), "listing digital receptionists", false},
+	{regexp.MustCompile(`^RingGroups$`), "listing ring groups", false, false},
+	{regexp.MustCompile(`^Queues$`), "listing call queues", false, false},
+	{regexp.MustCompile(`^Receptionists$`), "listing digital receptionists", false, false},
 
 	// What a caller hears while they wait. The prompt files themselves, the
 	// system's own music on hold, and the prompt sets a queue or a
 	// receptionist names. A prompt set's contents come back through $expand on
 	// PromptSets rather than through a path of their own, so reaching them
 	// needs no further entry here.
-	{regexp.MustCompile(`^CustomPrompts$`), "listing the audio files on the system", false},
-	{regexp.MustCompile(`^MusicOnHoldSettings$`), "reading the system's music on hold", false},
-	{regexp.MustCompile(`^PromptSets$`), "listing prompt sets and what is in them", false},
+	{regexp.MustCompile(`^CustomPrompts$`), "listing the audio files on the system", false, false},
+	{regexp.MustCompile(`^MusicOnHoldSettings$`), "reading the system's music on hold", false, false},
+	{regexp.MustCompile(`^PromptSets$`), "listing prompt sets and what is in them", false, false},
 
 	// When the business is open.
-	{regexp.MustCompile(`^Groups$`), "listing departments", false},
-	{regexp.MustCompile(`^Groups\(\d+\)$`), "reading one department's schedule", false},
-	{regexp.MustCompile(`^Defs/TimeZones$`), "naming a time zone", false},
+	{regexp.MustCompile(`^Groups$`), "listing departments", false, false},
+	{regexp.MustCompile(`^Groups\(\d+\)$`), "reading one department's schedule", false, false},
+	{regexp.MustCompile(`^Defs/TimeZones$`), "naming a time zone", false, false},
 
 	// What happened.
-	{regexp.MustCompile(`^CallHistoryView$`), "searching call records", false},
+	{regexp.MustCompile(`^CallHistoryView$`), "searching call records", false, false},
+	// The console's own call log. Only the one function, and only with the
+	// window varying: every other parameter is pinned to what callLogPath
+	// sends, so nothing here reaches the report's download or recording forms.
+	{regexp.MustCompile(`^ReportCallLogData/Pbx\.GetCallLogData\(periodFrom=` + stamp + `,periodTo=` + stamp +
+		`,sourceType=0,sourceFilter='',destinationType=0,destinationFilter='',callsType=0,` +
+		`callTimeFilterType=0,callTimeFilterFrom='00:00:00',callTimeFilterTo='23:59:59',hidePcalls=false\)$`),
+		"reading the call log", false, true},
 
 	// The support bundle: the same zip the console's "collect support info"
 	// button produces. A file, not an entity, so it is the one read that
 	// carries no $select; it is read into a digest and never returned whole.
-	{regexp.MustCompile(`^SupportInfo$`), "collecting a support bundle", true},
+	{regexp.MustCompile(`^SupportInfo$`), "collecting a support bundle", true, false},
 }
 
 // refusedFields are property names that must never be requested, whatever
@@ -209,10 +225,22 @@ func (g guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	if matched.raw {
 		return g.roundTrip(req)
 	}
-	if err := checkProjection(req.URL.Query()); err != nil {
+	check := checkProjection
+	if matched.whole {
+		check = checkWhole
+	}
+	if err := check(req.URL.Query()); err != nil {
 		return nil, fmt.Errorf("3cx: refusing GET %s (%s): %w", path, matched.why, err)
 	}
 	return g.roundTrip(req)
+}
+
+// checkWhole is checkProjection for a read that cannot name its fields.
+func checkWhole(q url.Values) error {
+	if q.Has("$select") || q.Has("$expand") {
+		return fmt.Errorf("this report is read whole; it fails when asked for named fields")
+	}
+	return checkReferences(q)
 }
 
 // checkProjection enforces the two rules about what a read may ask for: it
@@ -241,7 +269,11 @@ func checkProjection(q url.Values) error {
 			return err
 		}
 	}
-	// A credential cannot be read through a comparison either.
+	return checkReferences(q)
+}
+
+// checkReferences refuses a credential read through a comparison or an order.
+func checkReferences(q url.Values) error {
 	for _, key := range []string{"$filter", "$orderby"} {
 		if v := q.Get(key); v != "" {
 			for _, ident := range identifiers.FindAllString(v, -1) {

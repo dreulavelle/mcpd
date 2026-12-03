@@ -386,6 +386,33 @@ day granularity with `date()` and the exact bound is applied to what comes
 back, which means a narrow window on a busy day fetches that day's calls and
 returns fewer rows than the limit.
 
+**Call history is read from `ReportCallLogData/Pbx.GetCallLogData(...)`.** 3CX
+moved call records to a single table in Update 6, and `CallHistoryView` appears
+not to have followed: over five weeks of logs, 15 of 20 systems never returned
+a row from it, and one large site returned an empty list 35 times out of 35
+answers. 3CX's published spec (20.0.10) has the report as a function bound to
+the entity set, with eleven required parameters; without the function name it
+is a 404. The view is read only where the report is a 404, and the answer says
+so (`read_from`, `note`).
+
+The report is asked for in slices, starting at an hour, because the phone system
+cuts any request off at sixty seconds. `next_cursor` continues a search.
+
+Measured on a large 20.0.8 system:
+
+- A `$select` is a bare 500, so this is the one read without one. The guard
+  allows that for this path only; the row struct drops the recording address.
+- Empty time-of-day filters are a 200 with no rows, whatever the window.
+- **`$top` and `$skip` are applied before `$filter`.** An hour with 480 outbound
+  rows answered 18 with `$top=100` and 480 with no `$top`. `$count` counts the
+  page, not the window. `$orderby` sorts only the page, too. So a slice is
+  read whole, and limited here.
+- An unfiltered hour paged at 100 gave 2,896 distinct rows, the same as one
+  unlimited read and its count.
+
+Not confirmed: whether the period bounds are inclusive, and what the integer
+parameters mean other than 0. Read on one build only.
+
 A property that is null is **omitted** from the response rather than sent as
 `null`. `TimeZoneId` on a group that has none, `Language` on an extension that
 inherits the system's -- neither key appears. Decoding into a struct handles
@@ -567,11 +594,9 @@ Worth writing down, because each looked available and is not. The **audit
 log** (`/AuditLog`) and the **activity log** (`/ActivityLog`) answer 404 on
 20.0.9, so "who changed this setting" is only reachable through the support
 bundle, which carries the audit table as CSV. The **update** functions
-(`GetUpdates`, `GetUpdateSettings`, `HasDebianUpgrade`) 404 too. Every
-**queue and agent report** entity set -- `QueuePerformanceOverview`,
-`AgentLoginHistory`, `ReportCallLogData` and the rest -- 404s whether called
-as a set or as the parameterised function the metadata describes, so queue
-statistics are not available over this API. `Firewall` answers, with nothing
+(`GetUpdates`, `GetUpdateSettings`, `HasDebianUpgrade`) 404 too. The queue
+and agent reports were recorded as 404 on 20.0.9. The call log report was too, and its
+example call left out the function name, so the rest are worth retrying. `Firewall` answers, with nothing
 in it but two booleans and an HTML blob.
 
 The **audio** entities are there but thinner than the console suggests, and
@@ -653,7 +678,6 @@ the business collected for a different purpose. None of them answers a
 an operator should make on purpose, not one an integration should make for
 them.
 
-**Reports.** The `Report*` entity sets are parameterised functions
-(`ReportCallLogData(periodFrom=…,…)`) that 404 on this build when called the
-way the metadata describes. `CallHistoryView` covers the question they are
-usually opened for.
+**Other reports, exports and statistics.** Only the call log report is read.
+Its download form and the queue, agent and extension reports are not on the
+allow-list.

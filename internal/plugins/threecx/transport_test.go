@@ -156,7 +156,7 @@ func TestGuard_RefusesCredentialFields(t *testing.T) {
 	}
 
 	// The fields this integration does read are not caught by the fragments.
-	for _, fields := range []string{extensionFields, extensionListFields, trunkFields, deviceFields, callFields, systemStatusFields, groupFields, inboundRuleFields} {
+	for _, fields := range []string{extensionFields, extensionListFields, trunkFields, deviceFields, viewFields, systemStatusFields, groupFields, inboundRuleFields} {
 		if err := checkNames(fields, "$select"); err != nil {
 			t.Errorf("a field this integration reads is refused: %v", err)
 		}
