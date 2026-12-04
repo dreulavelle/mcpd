@@ -174,6 +174,9 @@ type getReportArgs struct {
 	JobID    string `json:"job_id,omitempty" jsonschema:"which report; defaults to the newest"`
 	GroupBy  string `json:"group_by,omitempty" jsonschema:"one of month, week, day, hour, weekday, direction, department, extension, queue, trunk"`
 	Offset   int    `json:"offset,omitempty" jsonschema:"rows of the breakdown to skip, to read past a truncated answer"`
+	// Calls, not legs, of one direction: outbound is what somebody here dialled,
+	// never an inbound call forwarded outside.
+	Direction string `json:"direction,omitempty" jsonschema:"count only inbound, outbound or internal calls, in the totals and the breakdown; outbound means dialled from here, not forwarded"`
 }
 
 // CallReport is a report's totals.
@@ -185,6 +188,8 @@ type CallReport struct {
 	BusiestDay   string       `json:"busiest_day,omitempty"`
 	BusiestHour  string       `json:"busiest_hour,omitempty"`
 	GroupBy      string       `json:"group_by,omitempty"`
+	Counting     string       `json:"counting"`
+	NextOffset   int          `json:"next_offset,omitempty"`
 	Rows         []CallTotals `json:"rows,omitempty"`
 	RowsTotal    int          `json:"rows_total,omitempty"`
 	DownloadPath string       `json:"download_path,omitempty"`
@@ -209,6 +214,16 @@ func (p *Plugin) getReport(_ context.Context, args getReportArgs) (CallReport, e
 	if group != "" && !slices.Contains(reportGroups, group) {
 		return CallReport{}, fmt.Errorf("group_by %q is not one of %s", args.GroupBy, strings.Join(reportGroups, ", "))
 	}
+	dir := strings.ToLower(strings.TrimSpace(args.Direction))
+	prefix := ""
+	switch dir {
+	case "", "all":
+		dir = ""
+	case "inbound", "outbound", "internal":
+		prefix = dir + "/"
+	default:
+		return CallReport{}, fmt.Errorf("direction %q is not one of inbound, outbound or internal", args.Direction)
+	}
 	var job *callJob
 	if args.JobID != "" {
 		if job, err = p.reports.get(args.JobID, acct.id); err != nil {
@@ -217,20 +232,30 @@ func (p *Plugin) getReport(_ context.Context, args getReportArgs) (CallReport, e
 	} else if job = p.reports.newest(acct.id); job == nil {
 		return CallReport{}, fmt.Errorf("no call report has been built for this phone system; start one with aggregate_call_history")
 	}
-	out := CallReport{ReportStatus: p.statusOfReport(acct, job), GroupBy: group}
+	out := CallReport{ReportStatus: p.statusOfReport(acct, job), GroupBy: group, Counting: dir}
+	if out.Counting == "" {
+		out.Counting = "all"
+	}
 	loc, err := time.LoadLocation(job.Timezone)
 	if err != nil {
 		return CallReport{}, err
 	}
 	p.reports.mu.Lock()
 	out.Totals = job.Stats.Total.totals("", "")
+	if dir != "" {
+		t := job.Stats.Groups["direction"][dir]
+		if t == nil {
+			t = &tally{}
+		}
+		out.Totals = t.totals("", "")
+	}
 	// Only as far as was read: days nobody has read yet are not quiet days.
-	out.AvgDay, out.AvgWeekday = job.Stats.averages(job.From, job.At, loc)
-	out.BusiestDay, out.BusiestHour = job.Stats.busiest("day"), job.Stats.busiest("hour")
+	out.AvgDay, out.AvgWeekday = job.Stats.averages(prefix, job.From, job.At, loc)
+	out.BusiestDay, out.BusiestHour = job.Stats.busiest(prefix, "day"), job.Stats.busiest(prefix, "hour")
 	out.Unsettled = len(job.Stats.Open)
 	rows := []CallTotals{}
 	if group != "" {
-		rows = job.Stats.rows(group, job.From, job.At, loc)
+		rows = job.Stats.rows(prefix, group, job.From, job.At, loc)
 	}
 	running := job.State == jobRunning
 	p.reports.mu.Unlock()
@@ -238,8 +263,12 @@ func (p *Plugin) getReport(_ context.Context, args getReportArgs) (CallReport, e
 		out.DownloadPath = "/api/plugins/" + p.deps.Instance + "/files/" + job.ID
 	}
 	out.RowsTotal = len(rows)
-	rows = rows[min(max(args.Offset, 0), len(rows)):]
-	out.Rows, out.truncation = bound(rows, "")
+	skip := min(max(args.Offset, 0), len(rows))
+	out.Rows, out.truncation = bound(rows[skip:], "")
+	if out.Truncated {
+		out.NextOffset = skip + len(out.Rows)
+		out.Reason = fmt.Sprintf("%d of %d rows fitted; ask again with offset %d for the rest", len(out.Rows), out.RowsTotal, out.NextOffset)
+	}
 	return out, nil
 }
 

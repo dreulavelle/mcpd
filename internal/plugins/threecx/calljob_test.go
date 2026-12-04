@@ -401,7 +401,7 @@ func TestStats_CountsCalls(t *testing.T) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 	if s.Groups["department"]["Sales"].Calls != 2 || s.Groups["department"]["unmapped"].Calls != 3 {
-		t.Errorf("departments: %+v", s.rows("department", time.Time{}, time.Time{}, time.UTC))
+		t.Errorf("departments: %+v", s.rows("", "department", time.Time{}, time.Time{}, time.UTC))
 	}
 	if s.Groups["queue"]["800"].Calls != 1 || s.Groups["trunk"]["10000"].Calls != 4 {
 		t.Error("queue or trunk")
@@ -422,17 +422,17 @@ func TestStats_TimesAndMonths(t *testing.T) {
 	}
 	s.settle(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), loc)
 	if s.Groups["day"]["2026-10-31"].Calls != 1 || s.Groups["day"]["2026-11-01"].Calls != 3 || s.Groups["hour"]["01:00"].Calls != 2 {
-		t.Errorf("days %v hours %v", s.rows("day", time.Time{}, time.Time{}, loc), s.rows("hour", time.Time{}, time.Time{}, loc))
+		t.Errorf("days %v hours %v", s.rows("", "day", time.Time{}, time.Time{}, loc), s.rows("", "hour", time.Time{}, time.Time{}, loc))
 	}
 	full, part := time.Date(2026, 10, 1, 0, 0, 0, 0, loc), time.Date(2026, 10, 5, 0, 0, 0, 0, loc)
 	to := time.Date(2026, 12, 1, 0, 0, 0, 0, loc)
-	if r := s.rows("month", full, to, loc); r[1].Change == nil || *r[1].Change != 200 {
+	if r := s.rows("", "month", full, to, loc); r[1].Change == nil || *r[1].Change != 200 {
 		t.Errorf("two whole months should compare: %+v", r)
 	}
-	if r := s.rows("month", part, to, loc); r[1].Change != nil {
+	if r := s.rows("", "month", part, to, loc); r[1].Change != nil {
 		t.Error("a part month should not")
 	}
-	if d, w := s.averages(time.Date(2026, 10, 31, 0, 0, 0, 0, loc), time.Date(2026, 11, 3, 0, 0, 0, 0, loc), loc); d != 1.3 || w != 0 {
+	if d, w := s.averages("", time.Date(2026, 10, 31, 0, 0, 0, 0, loc), time.Date(2026, 11, 3, 0, 0, 0, 0, loc), loc); d != 1.3 || w != 0 {
 		t.Errorf("averages %v %v", d, w)
 	}
 	for in, want := range map[string]float64{"PT1H2M3.5S": 3723.5, "P1DT1S": 86401, "": 0, "nope": 0} {
@@ -477,5 +477,37 @@ func TestReport_BreakdownOffset(t *testing.T) {
 	r, err := p.getReport(context.Background(), getReportArgs{Customer: "Acme", JobID: id, GroupBy: "hour", Offset: 20})
 	if err != nil || len(r.Rows) != 4 || r.RowsTotal != 24 || r.Rows[0].Key != "20:00" {
 		t.Errorf("%+v %v", r.Rows, err)
+	}
+}
+
+// An outbound view counts only what was dialled from here: an inbound call the
+// same extension answered, or one forwarded outside, stays out of it.
+func TestReport_OneDirection(t *testing.T) {
+	f := &reportPBX{legs: []callRecord{
+		leg("1", "out", "2026-09-01T10:00:00Z", "Outbound", "External", "100", "5550101", true),
+		leg("2", "in", "2026-09-01T11:00:00Z", "Inbound", "Extension", "5550102", "100", true),
+		leg("3", "fwd", "2026-09-01T12:00:00Z", "Inbound", "Extension", "5550103", "100", false),
+		leg("4", "fwd", "2026-09-01T12:00:05Z", "Outbound", "External", "100", "5550104", true),
+		leg("5", "out2", "2026-09-01T13:00:00Z", "Outbound", "External", "100", "5550105", false),
+	}}
+	p := f.plugin(t, t.TempDir())
+	id := start(t, p, reportArgs{Since: "2026-09-01", Until: "2026-09-01"}).JobID
+	finish(t, p, id, "")
+	r, err := p.getReport(context.Background(), getReportArgs{Customer: "Acme", JobID: id, GroupBy: "extension", Direction: "outbound"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Counting != "outbound" || r.Totals.Calls != 2 || r.Totals.Answered != 1 || r.Totals.Unanswered != 1 {
+		t.Errorf("totals %+v", r.Totals)
+	}
+	if len(r.Rows) != 1 || r.Rows[0].Key != "100" || r.Rows[0].Calls != 2 {
+		t.Errorf("rows %+v", r.Rows)
+	}
+	all, _ := p.getReport(context.Background(), getReportArgs{Customer: "Acme", JobID: id})
+	if all.Counting != "all" || all.Totals.Calls != 4 || all.Totals.Forwarded != 1 {
+		t.Errorf("all %+v", all.Totals)
+	}
+	if _, err := p.getReport(context.Background(), getReportArgs{Customer: "Acme", JobID: id, Direction: "sideways"}); err == nil {
+		t.Error("an unknown direction must be refused")
 	}
 }

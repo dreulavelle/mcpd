@@ -599,13 +599,60 @@ per phone system. It writes each leg to a compressed CSV and counts the calls.
 1. `aggregate_call_history` with `customer`, `since` `2026-09-01`, `until`
    `2026-11-30`, `timezone` `America/New_York`, `direction` `outbound`.
 2. `get_call_report` until `complete` is true. Read `missing` if it never is.
-3. `get_call_report` again with `group_by` `month`, then `department`, then
-   `extension`, using `offset` where `truncated`.
+3. `get_call_report` again with `direction` `outbound` and `group_by` `month`,
+   then `department`, then `extension`. When an answer is `truncated`, ask again
+   with `offset` set to its `next_offset`.
+
+**Which tool does what.** Tool names start with one of four verbs, so there is no
+separate start, status or cancel tool:
+
+| To | Call |
+|---|---|
+| start a report | `aggregate_call_history` with a window |
+| check on it, read totals and breakdowns | `get_call_report` |
+| stop it | `aggregate_call_history` with `cancel` set to the job id |
+| carry on after a restart or failure | `aggregate_call_history` with `resume` |
+| get the CSV | the `download_path` from `get_call_report` |
+
+**Searching versus reporting.** `search_call_history` returns rows to read, and
+about 100 fit in one answer, because an answer is capped at 40 KB. Asking for
+500 returns about 120 with a `next_cursor`. Pass that back as `cursor`, with the
+other arguments unchanged, for the next rows. It is the right tool for "what
+happened to this call", not for counting a month: a quarter at a large site is
+two million rows. A report counts them on the server instead.
+
+**Dates and times.** The same rules apply to searches and reports:
+
+- A date alone (`2026-11-30`) means that whole day, in `timezone`.
+- `since` is included. A date in `until` includes that whole day, so the window
+  ends at midnight after it. A time in `until` is included to the millisecond.
+- `timezone` defaults to UTC. With `America/New_York`, `2026-09-01` to
+  `2026-11-30` is `2026-09-01T04:00:00Z` up to, but not including,
+  `2026-12-01T05:00:00Z`. Daylight saving is handled, so the November day
+  clocks change is 25 hours long.
+- A time with `Z` or an offset is taken as written, whatever `timezone` says.
+- Each answer gives the window it actually used as `window_from` and
+  `window_to`, in UTC, with `window_to` not included.
+- A report also groups days, weeks and months in `timezone`.
+
+Batches meet without overlapping, and each one is checked against the phone
+system's own count. A leg seen twice is dropped by its `CdrId`.
 
 **Counting.** Legs are grouped by `MainCallHistoryId`. `CallId` is 1 on every
 row. Inbound means any inbound leg, so a call forwarded outside is inbound and
 also `forwarded_outside`. Answered means a person did: a greeting or a queue does
-not count. `direction` narrows the CSV, never the totals. A call under way at
+not count. Outbound means somebody here dialled out. An inbound call forwarded to
+an outside number is not outbound.
+
+`direction` when starting a report decides which legs go in the CSV. In
+`get_call_report` it decides which calls the totals and breakdowns count, and
+the answer's `counting` field says which. Without it, every call counts.
+
+Totals count calls. `legs` gives the number of rows behind them. Unanswered is
+calls minus answered. `avg_talk_seconds` is talk time divided by answered calls.
+`avg_calls_per_day` counts every day in the window, including quiet ones, and
+`avg_calls_per_weekday` counts Monday to Friday. `change_percent` on a month
+compares it with the month before, when both are whole months. A call under way at
 either end of the window is counted on the legs inside it. An extension's
 department is the one it has now. A call nobody can be matched to is `unmapped`.
 The call log has no region, location or outbound rule, so those are refused.
@@ -614,6 +661,17 @@ The call log has no region, location or outbound rule, so those are refused.
 deleted after `report_days` (3 by default). Downloaded at `download_path` on the
 dashboard's address by anybody who may use the instance; each download is logged.
 They hold call records, so an instance's access list is who can read them.
+
+**New tools not showing in ChatGPT.** ChatGPT saves a connector's tool list
+when the connector is added and keeps using that copy. After an update that adds
+tools or inputs, the old copy is missing them, and ChatGPT cannot pass inputs it
+has never seen, such as `cursor`. Calls still reach the new code, so answers can
+include fields like `next_cursor` that ChatGPT has no way to send back. mcpd sends
+every connection the current list, so nothing needs to change on this host.
+In ChatGPT, open the connector's settings and refresh it. If there is no refresh
+option, remove the connector and add it again. To check, ask ChatGPT which
+inputs `search_call_history` takes: the list should include `cursor`,
+`direction` and `timezone`.
 
 **Interrupted.** Progress is saved after every batch. A restart leaves a report
 `interrupted`; `resume` goes on with it. Nothing resumes on its own, because

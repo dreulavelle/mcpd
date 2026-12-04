@@ -202,15 +202,21 @@ func (s *callStats) count(o *openCall, loc *time.Location) {
 	if trunk == "" {
 		trunk = "unmapped"
 	}
-	for group, key := range map[string]string{
+	keys := map[string]string{
 		"month": at.Format("2006-01"), "week": fmt.Sprintf("%d-W%02d", year, week),
 		"day": at.Format("2006-01-02"), "hour": at.Format("15:00"), "weekday": at.Weekday().String(),
 		"direction": dir, "department": dept, "extension": ext, "trunk": trunk,
-	} {
-		s.in(group, key).add(o)
 	}
-	for q := range o.Queues {
-		s.in("queue", q).add(o)
+	// Every breakdown is kept twice: over all calls, and over this call's
+	// direction alone, so an outbound report's months and extensions are not
+	// swamped by the inbound calls the same people answered.
+	for _, prefix := range []string{"", dir + "/"} {
+		for group, key := range keys {
+			s.in(prefix+group, key).add(o)
+		}
+		for q := range o.Queues {
+			s.in(prefix+"queue", q).add(o)
+		}
 	}
 }
 
@@ -266,9 +272,11 @@ func (t *tally) totals(key, name string) CallTotals {
 
 // rows renders one breakdown: in time order for the ones that are times, and
 // busiest first for the rest.
-func (s *callStats) rows(group string, from, to time.Time, loc *time.Location) []CallTotals {
+//
+// prefix is "" for every call, or "outbound/" and the like for one direction.
+func (s *callStats) rows(prefix, group string, from, to time.Time, loc *time.Location) []CallTotals {
 	var out []CallTotals
-	for key, t := range s.Groups[group] {
+	for key, t := range s.Groups[prefix+group] {
 		name := ""
 		switch group {
 		case "extension", "queue":
@@ -302,12 +310,12 @@ func (s *callStats) rows(group string, from, to time.Time, loc *time.Location) [
 
 // averages are calls per day and per weekday over the window: every day of it,
 // including ones with no calls.
-func (s *callStats) averages(from, to time.Time, loc *time.Location) (daily, weekday float64) {
+func (s *callStats) averages(prefix string, from, to time.Time, loc *time.Location) (daily, weekday float64) {
 	var days, weekdays, calls, inWeek float64
 	start := from.In(loc)
 	for d := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, loc); d.Before(to); d = d.AddDate(0, 0, 1) {
 		n := 0.0
-		if t := s.Groups["day"][d.Format("2006-01-02")]; t != nil {
+		if t := s.Groups[prefix+"day"][d.Format("2006-01-02")]; t != nil {
 			n = float64(t.Calls)
 		}
 		days++
@@ -321,9 +329,9 @@ func (s *callStats) averages(from, to time.Time, loc *time.Location) (daily, wee
 }
 
 // busiest names the group's key with the most calls.
-func (s *callStats) busiest(group string) string {
+func (s *callStats) busiest(prefix, group string) string {
 	best, n := "", -1
-	for k, t := range s.Groups[group] {
+	for k, t := range s.Groups[prefix+group] {
 		if t.Calls > n || t.Calls == n && k < best {
 			best, n = k, t.Calls
 		}
