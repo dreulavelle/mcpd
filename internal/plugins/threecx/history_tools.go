@@ -29,7 +29,8 @@ func (p *Plugin) registerHistoryTools(r *plugins.Registry) {
 		Title: "Search call records",
 		Description: "Call records, newest first, one row per leg: who rang, who " +
 			"answered, how long. Covers the last 7 days unless given a window. " +
-			"Count legs, not calls: one call can be several rows sharing a call_id.",
+			"One call can be several rows sharing a call_id. About 100 rows fit in an " +
+			"answer; pass next_cursor for more. For counts, use aggregate_call_history.",
 		Idempotent: true,
 	}, p.searchCallHistory)
 }
@@ -47,7 +48,7 @@ type callHistoryArgs struct {
 	Timezone      string `json:"timezone,omitempty" jsonschema:"zone for times without an offset, as America/New_York; defaults to UTC"`
 	MissedOnly    bool   `json:"missed_only,omitempty" jsonschema:"only calls that were never answered"`
 	Sort          string `json:"sort,omitempty" jsonschema:"newest (default) or oldest first"`
-	Limit         int    `json:"limit,omitempty" jsonschema:"most records to return; defaults to 50"`
+	Limit         int    `json:"limit,omitempty" jsonschema:"most records to return; defaults to 50, and about 100 fit in one answer"`
 	Cursor        string `json:"cursor,omitempty" jsonschema:"next_cursor from the last answer, with the same other arguments, for the rows after it"`
 }
 
@@ -317,7 +318,7 @@ func (p *Plugin) searchCallHistory(ctx context.Context, args callHistoryArgs) (C
 	}
 	out.From, out.To = cur.From.UTC().Format(time.RFC3339), cur.To.UTC().Format(time.RFC3339)
 
-	rows, next, why, err := walkCalls(ctx, acct.client, filter, oldest, cur, limit)
+	rows, after, next, why, err := walkCalls(ctx, acct.client, filter, oldest, cur, limit)
 	if missing(err) && args.Cursor == "" {
 		return p.searchCallView(ctx, acct, args, w, oldest, limit, out)
 	}
@@ -332,11 +333,15 @@ func (p *Plugin) searchCallHistory(ctx context.Context, args callHistoryArgs) (C
 	}
 	kept := len(out.Calls)
 	out.Calls, out.truncation = bound(out.Calls, why)
-	if len(out.Calls) < kept {
-		// The size ceiling cut rows the cursor is already past, so following it
-		// would skip them without a word.
-		out.NextCursor = ""
-		out.Note = "fewer rows fitted than were read, so there is no cursor; ask again with a lower limit"
+	if n := len(out.Calls); n < kept {
+		// The size ceiling cut rows the walk is already past, so the cursor goes
+		// back to just after the last row that fitted. Dropping it instead left
+		// a month's search holding one evening and no way on.
+		if n == 0 {
+			return CallHistoryResult{}, fmt.Errorf("not even one call record fits in an answer; this is a fault in the plugin, not the phone system")
+		}
+		out.NextCursor = after[n-1].encode()
+		out.Reason = fmt.Sprintf("%d of the %d rows read fitted in one answer; pass next_cursor for the rest", n, kept)
 		out.recount()
 	}
 	out.Returned = len(out.Calls)
@@ -369,13 +374,15 @@ func (r *CallHistoryResult) recount() {
 // a day's read rather than the quarter's; a slice that is still too much is
 // halved, and a quiet stretch widens the next one. Slices do not overlap --
 // each ends a millisecond before the next begins -- so no row is read twice.
-func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur callCursor, limit int) ([]callRecord, *callCursor, string, error) {
+//
+// after holds, for each row, the cursor that resumes just past it, so an answer
+// cut short for size can still hand back a way on.
+func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur callCursor, limit int) (rows []callRecord, after []callCursor, next *callCursor, why string, err error) {
 	started := c.now()
 	order := "StartTime desc,CdrId desc"
 	if oldest {
 		order = "StartTime asc,CdrId asc"
 	}
-	var rows []callRecord
 	width := firstSlice
 	for cur.From.Before(cur.To) {
 		lo, hi, skip := cur.From, cur.To, cur.Skip
@@ -389,7 +396,7 @@ func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur c
 			lo = hi.Add(-width)
 		}
 		if c.now().Sub(started) > callSearchBudget {
-			return rows, &cur, "the search ran out of time part way through the window; pass next_cursor to go on", nil
+			return rows, after, &cur, "the search ran out of time part way through the window; pass next_cursor to go on", nil
 		}
 		want := limit - len(rows)
 		asked := c.now()
@@ -399,21 +406,26 @@ func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur c
 			cur.SliceFrom, cur.SliceTo = time.Time{}, time.Time{}
 			c.log.DebugContext(ctx, "3cx call log slice too slow; narrowing", "from", lo, "to", hi, "next", width)
 			if c.now().Sub(started) > callSearchBudget && len(rows) == 0 {
-				return nil, nil, "", err
+				return nil, nil, nil, "", err
 			}
 			continue
 		}
 		if err != nil {
 			if len(rows) > 0 && ctx.Err() == nil {
-				return rows, &cur, "a later read failed, so these are not all of the window: " + plugins.Explain(err).Error(), nil
+				return rows, after, &cur, "a later read failed, so these are not all of the window: " + plugins.Explain(err).Error(), nil
 			}
-			return nil, nil, "", err
+			return nil, nil, nil, "", err
 		}
 		rows = append(rows, got...)
+		for i := range got {
+			at := cur
+			at.SliceFrom, at.SliceTo, at.Skip = lo, hi, skip+i+1
+			after = append(after, at)
+		}
 		if len(got) == want {
 			cur.SliceFrom, cur.SliceTo, cur.Skip = lo, hi, skip+len(got)
 			if len(rows) >= limit {
-				return rows, &cur, "the listing filled up; pass next_cursor for the rows after these", nil
+				return rows, after, &cur, "the listing filled up; pass next_cursor for the rows after these", nil
 			}
 			continue
 		}
@@ -428,7 +440,7 @@ func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur c
 			width = min(width*2, maxSlice)
 		}
 	}
-	return rows, nil, "", nil
+	return rows, after, nil, "", nil
 }
 
 func readCallPage(ctx context.Context, c *Client, filter, order string, lo, hi time.Time, skip, top int) ([]callRecord, error) {

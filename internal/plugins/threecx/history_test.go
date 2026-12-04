@@ -360,3 +360,35 @@ func TestCallHistory_FilteredSearchFindsEveryMatch(t *testing.T) {
 		}
 	}
 }
+
+// More rows than fit in one answer still come with a way on. A month asked for
+// 500 at a time came back as one evening's 122 rows, marked truncated and with
+// no cursor, because the size ceiling cut rows the walk had already passed.
+func TestCallHistory_ACutForSizeKeepsACursor(t *testing.T) {
+	f := &fakeCallLog{starts: hourly("2026-09-01T00:00:00Z", 24*20)}
+	p := f.plugin(t, "2026-12-01T00:00:00Z")
+	args := callHistoryArgs{Since: "2026-09-01", Until: "2026-09-20", Limit: 480}
+	var seen []string
+	cut := false
+	for range 20 {
+		r := searchCalls(t, p, args)
+		if r.Returned < 480 && r.NextCursor != "" && strings.Contains(r.Reason, "fitted") {
+			cut = true
+		}
+		if r.Truncated && r.NextCursor == "" {
+			t.Fatalf("truncated with no cursor: %s", r.Reason)
+		}
+		for _, c := range r.Calls {
+			seen = append(seen, c.At)
+		}
+		if args.Cursor = r.NextCursor; args.Cursor == "" {
+			break
+		}
+	}
+	if !cut {
+		t.Fatal("the test needs an answer the size ceiling cuts")
+	}
+	if len(seen) != 480 || len(slices.Compact(slices.Clone(seen))) != 480 {
+		t.Errorf("want 480 rows once each, got %d", len(seen))
+	}
+}
