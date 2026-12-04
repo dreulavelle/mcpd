@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.32.0](https://github.com/dreulavelle/mcpd/compare/v0.31.1...v0.32.0) (2026-12-04)
+
+
+### Features
+
+* **threecx:** call reports by location and region ([04dac0c](https://github.com/dreulavelle/mcpd/commit/04dac0c40b5014102ee9399305a23984a3305b2d))
+* **threecx:** call reports, with totals and a CSV, built in the background ([69a32c8](https://github.com/dreulavelle/mcpd/commit/69a32c8ba0a99802194e53d7bb77f4bff3754dda))
+* **threecx:** count one direction in a call report ([09d9bd4](https://github.com/dreulavelle/mcpd/commit/09d9bd437cb0a9f9e61de3d0f6cd5555eb2b1309))
+* **web:** list a collection's rows and find one by searching ([c7bfda4](https://github.com/dreulavelle/mcpd/commit/c7bfda4ac5bc899b56ebb4ec4f26e1c856c6943f))
+
+
+### Fixes
+
+* **threecx:** keep a cursor when an answer is cut for size ([0207fc5](https://github.com/dreulavelle/mcpd/commit/0207fc53c3f2a1fe115097491f1bb52669891764))
+* **threecx:** read call history from the call log report ([bbbd2d8](https://github.com/dreulavelle/mcpd/commit/bbbd2d866a88978b281321b8ef9b59f5cd8682ba))
+
 ## [0.31.1](https://github.com/dreulavelle/mcpd/compare/v0.31.0...v0.31.1) (2026-09-25)
 
 
