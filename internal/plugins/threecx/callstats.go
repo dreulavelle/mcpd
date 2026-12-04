@@ -106,8 +106,52 @@ var reportGroups = []string{"month", "week", "day", "hour", "weekday", "directio
 // notInCallLog are breakdowns the call log carries nothing to make. Refused by
 // name, because a guess from an outbound rule or a department's name would read
 // as a fact.
-var notInCallLog = map[string]string{
-	"region": "region", "location": "physical location", "outbound_rule": "outbound rule",
+var notInCallLog = map[string]string{"outbound_rule": "outbound rule"}
+
+// derivedGroups are made from the department breakdown when a report is read,
+// so a region list written after a report finished still applies to it.
+var derivedGroups = []string{"location", "region"}
+
+func (t *tally) merge(o *tally) {
+	t.Calls += o.Calls
+	t.Outbound += o.Outbound
+	t.Inbound += o.Inbound
+	t.Internal += o.Internal
+	t.Answered += o.Answered
+	t.Transferred += o.Transferred
+	t.Forwarded += o.Forwarded
+	t.Legs += o.Legs
+	t.OutAnswered += o.OutAnswered
+	t.Talk += o.Talk
+	t.Ring += o.Ring
+	t.RingLegs += o.RingLegs
+}
+
+// byRegion adds up the department breakdown by region. A department the list
+// does not name is "unmapped", never guessed from its name.
+func (s *callStats) byRegion(prefix string, regions map[string]string) []CallTotals {
+	sum := map[string]*tally{}
+	for dept, t := range s.Groups[prefix+"department"] {
+		region := regions[identifier(dept)]
+		if region == "" {
+			region = "unmapped"
+		}
+		if sum[region] == nil {
+			sum[region] = &tally{}
+		}
+		sum[region].merge(t)
+	}
+	out := make([]CallTotals, 0, len(sum))
+	for k, t := range sum {
+		out = append(out, t.totals(k, ""))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Calls == out[j].Calls {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].Calls > out[j].Calls
+	})
+	return out
 }
 
 func (s *callStats) leg(r callRecord, at time.Time) {

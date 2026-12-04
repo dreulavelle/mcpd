@@ -28,6 +28,7 @@ The Customers setting is a table (`settings.KindCollection`; see
 | Address | the PBX's FQDN, with a port where the console is not on 443 |
 | System owner extension | the number or email to sign in as; needs the System Owner role |
 | Password | that extension's web-client password, stored encrypted |
+| Regions | optional: which region each department is in, as `Fairfax Clinic = Virginia; Bowie Clinic = Maryland`, for call reports by region |
 
 **The Business column is why nothing broke.** A row that leaves it empty is its
 own business, named as the row is named -- which is exactly what every row
@@ -655,7 +656,23 @@ calls minus answered. `avg_talk_seconds` is talk time divided by answered calls.
 compares it with the month before, when both are whole months. A call under way at
 either end of the window is counted on the legs inside it. An extension's
 department is the one it has now. A call nobody can be matched to is `unmapped`.
-The call log has no region, location or outbound rule, so those are refused.
+
+**Location and region.** The call log records neither, so neither is guessed:
+
+- `location` is the department each extension is in now. Many sites name a
+  department after its office, but nothing checks that against an address.
+  The answer's `basis` field says so.
+- `region` adds up the department totals using the phone system's Regions
+  list, from the Customers table. A department the list leaves out counts as
+  `unmapped`. With no list, `region` is refused, and the message says how to
+  add one. The list is read when a report is read, so a list added later
+  applies to reports already built.
+- Outbound rule is refused. A rule says how a call left, not where the caller
+  sits.
+
+3CX also has a 911 location for each extension (`EmergencyLocationId`). One
+large site checked had none set on any of its 2,462 extensions, so it is not
+used.
 
 **Files.** In `tmp/call-reports/` on the data volume, mode 0600, never backed up,
 deleted after `report_days` (3 by default). Downloaded at `download_path` on the

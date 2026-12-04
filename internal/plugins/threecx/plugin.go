@@ -67,6 +67,8 @@ type account struct {
 	owner  *customer
 	host   string
 	client *Client
+	// regions is the Regions setting as written; read when a report asks.
+	regions string
 
 	mu      sync.RWMutex
 	lastErr error
@@ -131,6 +133,7 @@ func New(deps plugins.Deps, cfg Config) (*Plugin, error) {
 				aliases: s.names()[1:],
 				owner:   cust,
 				host:    rootOf(s.Host),
+				regions: s.Regions,
 				// Both names on the logger: with several systems under one
 				// business, "customer=Acme" alone does not say which of them a
 				// line is about.

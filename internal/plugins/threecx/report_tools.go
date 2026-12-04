@@ -172,7 +172,7 @@ type getReportArgs struct {
 	Customer string `json:"customer,omitempty" jsonschema:"which customer's phone system, by business name or alias; needed when this instance serves more than one"`
 	System   string `json:"system,omitempty" jsonschema:"which of that customer's phone systems; the id list_customers gives, when it has more than one"`
 	JobID    string `json:"job_id,omitempty" jsonschema:"which report; defaults to the newest"`
-	GroupBy  string `json:"group_by,omitempty" jsonschema:"one of month, week, day, hour, weekday, direction, department, extension, queue, trunk"`
+	GroupBy  string `json:"group_by,omitempty" jsonschema:"one of month, week, day, hour, weekday, direction, department, location, region, extension, queue, trunk"`
 	Offset   int    `json:"offset,omitempty" jsonschema:"rows of the breakdown to skip, to read past a truncated answer"`
 	// Calls, not legs, of one direction: outbound is what somebody here dialled,
 	// never an inbound call forwarded outside.
@@ -189,6 +189,7 @@ type CallReport struct {
 	BusiestHour  string       `json:"busiest_hour,omitempty"`
 	GroupBy      string       `json:"group_by,omitempty"`
 	Counting     string       `json:"counting"`
+	Basis        string       `json:"basis,omitempty"`
 	NextOffset   int          `json:"next_offset,omitempty"`
 	Rows         []CallTotals `json:"rows,omitempty"`
 	RowsTotal    int          `json:"rows_total,omitempty"`
@@ -206,13 +207,25 @@ func (p *Plugin) getReport(_ context.Context, args getReportArgs) (CallReport, e
 	group := strings.ToLower(strings.TrimSpace(args.GroupBy))
 	if why, ok := notInCallLog[group]; ok {
 		return CallReport{}, fmt.Errorf("3CX's call log does not say which %s a call belongs to, so a "+
-			"breakdown by it would be a guess. Department, trunk and extension are recorded; use one of those", why)
+			"breakdown by it would be a guess. Department, location, trunk and extension can be used instead", why)
 	}
 	if group == "user" {
 		group = "extension"
 	}
-	if group != "" && !slices.Contains(reportGroups, group) {
-		return CallReport{}, fmt.Errorf("group_by %q is not one of %s", args.GroupBy, strings.Join(reportGroups, ", "))
+	if group != "" && !slices.Contains(reportGroups, group) && !slices.Contains(derivedGroups, group) {
+		return CallReport{}, fmt.Errorf("group_by %q is not one of %s", args.GroupBy,
+			strings.Join(append(slices.Clone(reportGroups), derivedGroups...), ", "))
+	}
+	var regions map[string]string
+	if group == "region" {
+		if strings.TrimSpace(acct.regions) == "" {
+			return CallReport{}, fmt.Errorf("3CX does not record regions, and no Regions list is set for %s. "+
+				"Add one on the Plugins page, on this phone system's row, as department = region separated by "+
+				"semicolons; it applies to reports already built. Until then, group by location", acct.name)
+		}
+		if regions, err = regionsOf(acct.regions); err != nil {
+			return CallReport{}, err
+		}
 	}
 	dir := strings.ToLower(strings.TrimSpace(args.Direction))
 	prefix := ""
@@ -254,7 +267,17 @@ func (p *Plugin) getReport(_ context.Context, args getReportArgs) (CallReport, e
 	out.BusiestDay, out.BusiestHour = job.Stats.busiest(prefix, "day"), job.Stats.busiest(prefix, "hour")
 	out.Unsettled = len(job.Stats.Open)
 	rows := []CallTotals{}
-	if group != "" {
+	switch group {
+	case "":
+	case "location":
+		rows = job.Stats.rows(prefix, "department", job.From, job.At, loc)
+		out.Basis = "location is the department each extension is in now, as set on the phone system; " +
+			"it is not checked against an address"
+	case "region":
+		rows = job.Stats.byRegion(prefix, regions)
+		out.Basis = "region is this phone system's Regions list applied to each extension's department; " +
+			"unmapped is calls whose department the list does not name"
+	default:
 		rows = job.Stats.rows(prefix, group, job.From, job.At, loc)
 	}
 	running := job.State == jobRunning

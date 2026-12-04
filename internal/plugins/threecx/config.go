@@ -152,6 +152,33 @@ type System struct {
 	// Password is that extension's web client password. Exchanged for a token
 	// at sign-in and never sent anywhere else.
 	Password string `yaml:"password" json:"password"`
+	// Regions says which region each department is in, as
+	// "Department = Region; Department = Region". 3CX records no region, so a
+	// report by region is only ever this list applied to departments.
+	// Semicolons, because department names carry commas.
+	Regions string `yaml:"regions" json:"regions"`
+}
+
+// regionsOf reads a Regions setting. Names are matched the way customers are,
+// so case and spacing do not leave a department unmapped.
+func regionsOf(s string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, part := range strings.Split(s, ";") {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		dept, region, ok := strings.Cut(part, "=")
+		dept, region = strings.TrimSpace(dept), strings.TrimSpace(region)
+		if !ok || dept == "" || region == "" {
+			return nil, fmt.Errorf("the Regions setting has %q, which is not written as department = region", strings.TrimSpace(part))
+		}
+		key := identifier(dept)
+		if was, ok := out[key]; ok && was != region {
+			return nil, fmt.Errorf("the Regions setting puts %q in both %q and %q", dept, was, region)
+		}
+		out[key] = region
+	}
+	return out, nil
 }
 
 // complete reports whether enough was supplied to sign in to this system.
@@ -270,6 +297,9 @@ func (c Config) Validate() error {
 		label := strings.TrimSpace(s.Name)
 		if label == "" {
 			return fmt.Errorf("3cx: phone system %d has no name; every row needs one", i+1)
+		}
+		if _, err := regionsOf(s.Regions); err != nil {
+			return fmt.Errorf("3cx: %s: %w", label, err)
 		}
 		host := strings.TrimSpace(s.Host)
 		if host == "" {

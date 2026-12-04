@@ -79,6 +79,13 @@ func Type() plugins.Type {
 						Required: true,
 						Help:     "That extension's web client password. Stored encrypted.",
 					},
+					{
+						Key: "regions", Label: "Regions", Kind: settings.KindString,
+						Placeholder: "Fairfax Clinic = Virginia; Bowie Clinic = Maryland",
+						Help: "Optional. Which region each department is in, for call reports " +
+							"by region. Write each as department = region, separated by " +
+							"semicolons. A department left out is counted as unmapped.",
+					},
 				},
 			},
 			{

@@ -345,7 +345,7 @@ func TestReport_CancelIsolationAndLimits(t *testing.T) {
 			t.Errorf("%+v should be refused", a)
 		}
 	}
-	for _, g := range []string{"location", "region", "outbound_rule", "shoe size"} {
+	for _, g := range []string{"region", "outbound_rule", "shoe size"} {
 		if _, err := p.getReport(ctx, getReportArgs{Customer: "Acme", JobID: st.JobID, GroupBy: g}); err == nil {
 			t.Errorf("group_by %s should be refused", g)
 		}
@@ -509,5 +509,53 @@ func TestReport_OneDirection(t *testing.T) {
 	}
 	if _, err := p.getReport(context.Background(), getReportArgs{Customer: "Acme", JobID: id, Direction: "sideways"}); err == nil {
 		t.Error("an unknown direction must be refused")
+	}
+}
+
+// A report by location is the department breakdown, and by region is that
+// breakdown added up through the phone system's Regions list. The list is read
+// when the report is, so one written after the report finished still applies.
+func TestReport_LocationAndRegion(t *testing.T) {
+	f := &reportPBX{legs: []callRecord{
+		leg("1", "a", "2026-09-01T10:00:00Z", "Outbound", "External", "100", "5550101", true),
+		leg("2", "b", "2026-09-01T11:00:00Z", "Outbound", "External", "100", "5550102", false),
+		leg("3", "c", "2026-09-01T12:00:00Z", "Outbound", "External", "999", "5550103", true),
+	}}
+	p := f.plugin(t, t.TempDir())
+	id := start(t, p, reportArgs{Since: "2026-09-01", Until: "2026-09-01"}).JobID
+	finish(t, p, id, "")
+	ctx := context.Background()
+	r, err := p.getReport(ctx, getReportArgs{Customer: "Acme", JobID: id, GroupBy: "location", Direction: "outbound"})
+	if err != nil || r.Basis == "" || len(r.Rows) != 2 || r.Rows[0].Key != "Sales" || r.Rows[0].Calls != 2 {
+		t.Fatalf("by location: %+v %v", r.Rows, err)
+	}
+	if _, err := p.getReport(ctx, getReportArgs{Customer: "Acme", JobID: id, GroupBy: "region"}); err == nil ||
+		!strings.Contains(err.Error(), "Regions") {
+		t.Fatalf("with no Regions list, region must be refused with how to set one: %v", err)
+	}
+	acct, _ := p.resolve("Acme", "")
+	acct.regions = " sales = East ;"
+	r, err = p.getReport(ctx, getReportArgs{Customer: "Acme", JobID: id, GroupBy: "region", Direction: "outbound"})
+	if err != nil || len(r.Rows) != 2 || r.Rows[0].Key != "East" || r.Rows[0].Calls != 2 || r.Rows[0].Answered != 1 ||
+		r.Rows[1].Key != "unmapped" || r.Rows[1].Calls != 1 {
+		t.Fatalf("by region: %+v %v", r.Rows, err)
+	}
+	if _, err := p.getReport(ctx, getReportArgs{Customer: "Acme", JobID: id, GroupBy: "outbound_rule"}); err == nil {
+		t.Error("outbound rule is not in the call log and must be refused")
+	}
+}
+
+func TestRegionsOf(t *testing.T) {
+	m, err := regionsOf("Fairfield Clinic, North = East; Lake (A) = South;;")
+	if err != nil || m[identifier("fairfield clinic, north")] != "East" || m[identifier("LAKE (A)")] != "South" {
+		t.Errorf("%v %v", m, err)
+	}
+	for _, bad := range []string{"Clinic", "Clinic = ", "A = East; a = West"} {
+		if _, err := regionsOf(bad); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
+	}
+	if err := (Config{Systems: []System{{Name: "Acme", Regions: "nonsense"}}}).Validate(); err == nil {
+		t.Error("a malformed Regions list must be refused when saved")
 	}
 }
