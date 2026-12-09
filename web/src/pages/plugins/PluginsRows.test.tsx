@@ -158,7 +158,7 @@ describe("removals with nothing left to remove", () => {
     renderWith(<PluginsList />, { path: "/plugins" });
 
     expect(await screen.findByText("gone")).toBeInTheDocument();
-    expect(screen.getByText(/no longer lists them/)).toBeInTheDocument();
+    expect(screen.getByText(/Forget one to take it off this list/)).toBeInTheDocument();
     expect(screen.getByText(/removed by alice on/)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Forget" }));

@@ -99,9 +99,9 @@ describe("the two kinds of rule", () => {
 
   // There is no exception to an always-ask rule, which is the part that
   // surprises people, so the page says it where somebody would hit it.
-  it("says how to write the nobody-but-Alice case", async () => {
+  it("says an always-ask rule has no exceptions", async () => {
     mount(policy());
-    expect(await screen.findByText(/write her allow rule and nothing here/i))
+    expect(await screen.findByText(/always need a person's approval, with no exceptions/i))
       .toBeInTheDocument();
   });
 

@@ -196,9 +196,7 @@ export function Lifecycle({ operation: op, audit }: {
           </div>
 
           <p className="text-xs text-muted-foreground">
-            The row below is how it ends without running: turned down only while
-            it is waiting, withdrawn by whoever proposed it, expired when nobody
-            decided in time or the approval itself ran out.
+            The row below shows how a change can end without running.
           </p>
 
           {/* Every node is true, but "approved" reads as somebody having

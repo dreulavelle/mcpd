@@ -111,10 +111,7 @@ function Body({ operation: op, audit, onChanged }: {
       <div className="space-y-6">
         {op.state === "indeterminate" && (
           <Notice tone="attention" icon={<TriangleAlert />}>
-            <strong>This may have landed.</strong> It started, and nobody
-            recorded what happened, which is not the same as failing. Check the
-            system before proposing this again — a retry would apply the change
-            a second time.
+            <strong>This may have landed.</strong> It started, but the result wasn't recorded. Check the system before trying again, or the change may apply twice.
           </Notice>
         )}
 

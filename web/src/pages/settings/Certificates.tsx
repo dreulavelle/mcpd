@@ -57,10 +57,7 @@ export function Certificates() {
 
       {!rows ? <Loading rows={3} /> : rows.length === 0 ? (
         <Notice tone="neutral">
-          Nothing added, which is right until something needs it. This page is
-          for a system whose certificate this host does not trust — one signed
-          by your own company, or by the appliance itself. Adding one takes
-          effect at once.
+          None added. Add one when a system's certificate is signed by your company or by the device itself.
         </Notice>
       ) : (
         <Card className="mt-4 overflow-hidden p-0">
@@ -155,9 +152,7 @@ function CertificateRow({ cert, notify, onChanged }: {
             </div>
             {!cert.anchors && (
               <p className="text-problem">
-                This certificate says it is not an authority, so nothing can be
-                checked against it. Trusting it will not fix the connection. Add
-                the certificate of whoever signed this one instead.
+                This isn't an authority certificate, so trusting it won't help. Add the certificate that signed it instead.
               </p>
             )}
             <pre className="scroll-x rounded-md border bg-muted/30 p-2 font-mono">
@@ -249,9 +244,7 @@ function AddCertificate({ onClose, onAdded }: {
         <DialogHeader>
           <DialogTitle>Add a certificate</DialogTitle>
           <DialogDescription>
-            Paste it, or pick the file. It is trusted by every integration this
-            host runs, in addition to the public authorities — never instead of
-            them.
+            Paste it or pick the file. Every plugin will trust it, alongside the public authorities.
           </DialogDescription>
         </DialogHeader>
 

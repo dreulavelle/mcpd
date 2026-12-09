@@ -11,7 +11,7 @@ import {
 import { principalWords, when } from "@/lib/format";
 import { usePoll } from "@/lib/hooks";
 import { Link } from "@/lib/router";
-import { parseHealth, statusTone, statusWords } from "@/lib/health";
+import { brief, healthReason, parseHealth, sentence, statusTone, statusWords } from "@/lib/health";
 import { useCan } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import {
@@ -240,7 +240,7 @@ export function PluginsList() {
           {remote.length > 0 && (
             <Section
               title="Remote MCP servers"
-              description="Servers somebody else runs, added here and managed like any other plugin. They cannot suggest changes, and only the tools an administrator has allowed are served."
+              description="MCP servers that run elsewhere. Only the tools you allow are served."
               actions={mayAdd
                 ? (
                   <Link to="/marketplace" className="text-sm text-primary hover:underline">
@@ -261,6 +261,16 @@ export function PluginsList() {
 
 function HealthSummary({ message }: { message: string }) {
   const h = parseHealth(message);
+  // The kind of trouble, in words, when the message says; the plugin's own
+  // diagnosis is a paragraph and its page is where that is read.
+  const reason = healthReason(message);
+  if (reason) {
+    return (
+      <span className="mt-1 block max-w-[40ch] truncate text-xs text-muted-foreground" title={message}>
+        {sentence(reason)}
+      </span>
+    );
+  }
   if (h.status !== undefined) {
     // The words say what happened; the number is evidence, so it goes in the
     // title rather than into the chip a person is meant to read at a glance.
@@ -272,7 +282,7 @@ function HealthSummary({ message }: { message: string }) {
   }
   return (
     <span className="mt-1 block max-w-[40ch] truncate text-xs text-muted-foreground" title={message}>
-      {h.title}
+      {brief(message)}
     </span>
   );
 }
@@ -415,8 +425,7 @@ function StaleRemovals({ rows, mayManage, onChanged }: {
     <Notice tone="info">
       <div className="space-y-2">
         <p>
-          These were removed here, and the configuration file no longer lists
-          them. Nothing is being held back. Forget one to take it off this list.
+          Removed plugins. Forget one to take it off this list.
         </p>
         {rows.map((r) => (
           <p key={r.name} className="flex flex-wrap items-center gap-x-2 text-sm">

@@ -300,7 +300,7 @@ describe("the explanation at the top of the page", () => {
     stub([account()]);
     renderWith(<ChatGPT />);
     await userEvent.click(await screen.findByText("How organisations, workspaces and keys fit together"));
-    expect(screen.getByText(/checks that the workspace belongs/)).toBeInTheDocument();
+    expect(screen.getByText(/confirm belongs to this organisation/)).toBeInTheDocument();
     expect(screen.getByText(/Tunnels: Read and Manage/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Secure MCP Tunnel guide" }))
       .toHaveAttribute("href", "https://developers.openai.com/api/docs/guides/secure-mcp-tunnels");

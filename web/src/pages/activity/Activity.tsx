@@ -191,8 +191,7 @@ export function Activity() {
       >
         {!callers ? <Loading rows={2} /> : callers.length === 0 ? (
           <Notice tone="neutral">
-            Nothing has called a tool in this period. A connector that is set up
-            but has not been asked anything looks exactly like this.
+            No tool calls in this period.
           </Notice>
         ) : (
           <Card className="overflow-hidden p-0">

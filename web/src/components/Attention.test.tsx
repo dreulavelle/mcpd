@@ -61,7 +61,7 @@ describe("what needs attention", () => {
       ...nothing,
       servers: [{ name: "remote", enabled: true, pending: 3, discovery: {} } as MCPServer],
     });
-    expect(items[0]!.text).toContain("3 tools");
+    expect(items[0]!.text).toContain("3 new tools");
     expect(items[0]!.to).toBe("/plugins/remote");
   });
 
@@ -87,18 +87,37 @@ describe("what needs attention", () => {
     ]);
   });
 
-  // A diagnosis can run to a paragraph. The digest keeps its first sentence;
-  // the rest is on the plugin's page. It is quoted, because the plugin wrote
-  // it and the dashboard did not: run into the line it reads as the
-  // dashboard's own words and as a paragraph of route names.
-  it("keeps a long health message to its first sentence, and quotes it", () => {
+  // A diagnosis can run to a paragraph, and quoting its first sentence still
+  // put cnMaestro's token address and ExtremeCloud IQ's tour of two console
+  // pages on the overview. The line is the plugin and the kind of trouble;
+  // the paragraph is on the plugin's page.
+  it("says which plugin and what kind of trouble, not the diagnosis", () => {
     const items = attention({
       ...nothing,
-      plugins: [plugin({ name: "textable", health: "degraded",
-        health_message: "/health timed out inside Textable (HTTP 408). This is not transient: the whole list has to be built in one response. Do not retry." })],
+      plugins: [
+        plugin({ name: "cnmaestro", health: "unhealthy",
+          health_message: "https://cloud.cambium.example/api/v2/access/token rejected these API credentials. It said: invalid_client. Either they do not match Download Credentials in cnMaestro under Services > API Clients." }),
+        plugin({ name: "textable", health: "degraded",
+          health_message: "/health timed out inside Textable (HTTP 408). This is not transient. Do not retry." }),
+      ],
     });
-    expect(items[0]!.text).toBe(
-      "textable is having trouble. It said: “/health timed out inside Textable (HTTP 408). …”");
+    expect(items.map((i) => i.text)).toEqual([
+      "cnmaestro isn't working: its credentials were rejected.",
+      "textable is having trouble: it isn't answering in time.",
+    ]);
+  });
+
+  // What cannot be read as a kind is quoted, because the plugin wrote it, and
+  // cut to a line.
+  it("quotes one short line of a message it cannot classify", () => {
+    const items = attention({
+      ...nothing,
+      plugins: [plugin({ name: "odd", health: "degraded",
+        health_message: "odd: https://odd.example/api answered with a page nobody expected, which this plugin cannot read as its list of devices. Look at the proxy." })],
+    });
+    expect(items[0]!.text).toMatch(/^odd is having trouble: “odd\.example answered with a page nobody expected.*…”$/);
+    expect(items[0]!.text).not.toContain("https://");
+    expect(items[0]!.text).not.toContain("Look at the proxy");
   });
 
   // The bug: a tunnel's raw client log line, its wrapped Go error and the

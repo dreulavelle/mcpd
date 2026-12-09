@@ -499,9 +499,7 @@ export function FirstRun({ onDone }: {
   return (
     <SignedOutCard error={error} title="Create the first account">
       <p className="text-sm text-muted-foreground">
-        Nobody has set this host up yet. This first account is an
-        administrator. You can add other people, and turn on sign-in with
-        Google, GitHub or Microsoft, once you are in.
+        This host isn't set up yet. This first account will be an administrator.
       </p>
 
       <form className="space-y-4" onSubmit={submit}>

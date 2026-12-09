@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseHealth, statusTone, statusWords } from "./health";
+import { brief, healthReason, parseHealth, statusTone, statusWords } from "./health";
 
 /**
  * A status only appears in a health message when the check went wrong, so the
@@ -67,5 +67,39 @@ describe("a plugin's health message, taken apart", () => {
     expect(h.reference).toBeUndefined();
     expect(h.title).toBe("waiting on a setting");
     expect(h.body).toBe("");
+  });
+});
+
+/**
+ * The overview's line for a plugin in trouble is the plugin and the kind of
+ * trouble. It used to quote the diagnosis's first sentence, which for
+ * cnMaestro began with the token address and for ExtremeCloud IQ went on to
+ * which of two console pages issued the key.
+ */
+describe("why a plugin is not well, in a few words", () => {
+  const cases: [string, string][] = [
+    ["https://cloud.cambiumnetworks.example/api/v2/access/token rejected these API credentials. It said: invalid_client. Either they do not match…", "its credentials were rejected"],
+    ["extremecloudiq: the API rejected our token. An expired token is refused exactly like a revoked one, so check both.", "its credentials were rejected"],
+    ["Sign-in refused (HTTP 401).", "its credentials were rejected"],
+    ["/health timed out inside Textable (Request timeout (HTTP 408, Textable reference 2f63e0e4)). Do not retry.", "it isn't answering in time"],
+    ["graylog.example presented a certificate this host does not trust. Add it under Settings.", "there's a certificate problem"],
+    ["could not reach observium.example: connection refused.", "it can't be reached"],
+    ["The key lacks the read scope (HTTP 403).", "it's missing a permission"],
+    ["Bandwidth answered HTTP 503.", "the service it uses is failing"],
+    ["This plugin could not start. It said: \"3cx: Acme and Acme Inc share the address acme.example\"", "its settings need attention"],
+    ["Waiting on api_key.", "its settings need attention"],
+    // Advice after the first sentence must not decide it.
+    ["Something odd happened. Check the certificate and the settings.", ""],
+  ];
+  for (const [message, want] of cases) {
+    it(`reads "${message.slice(0, 40)}…" as "${want}"`, () => {
+      expect(healthReason(message)).toBe(want);
+    });
+  }
+
+  it("cuts a message it cannot read to one quotable line", () => {
+    expect(brief("graylog: https://logs.example/api/system/lbstatus answered something unexpected (HTTP 200, body 4 KB). Look at the proxy.")).toBe(
+      "logs.example answered something unexpected.");
+    expect(brief("x".repeat(200)).length).toBe(80);
   });
 });

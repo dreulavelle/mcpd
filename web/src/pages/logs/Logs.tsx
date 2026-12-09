@@ -334,10 +334,7 @@ export function Logs() {
           <p className="text-xs text-muted-foreground">
             Values under keys like <code className="font-mono">api_key</code>,{" "}
             <code className="font-mono">token</code> and{" "}
-            <code className="font-mono">password</code> are replaced before a
-            line is written, so they are not here and not in the host's own log
-            either. A secret written into the text of a message rather than
-            given a key of its own is not caught by that.
+            <code className="font-mono">password</code> are hidden before a line is written. A secret typed into a message's text is not.
           </p>
         </CardContent>
       </Card>

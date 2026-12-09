@@ -49,7 +49,7 @@ export function MarketplaceList() {
     <>
       <PageHeader
         title="Marketplace"
-        lede="Ready-made MCP servers you can add to this host. Nothing a new server offers is available until you've looked at its tools and approved them."
+        lede="Ready-made MCP servers you can add. Their tools stay off until you allow them."
         actions={<Button onClick={addCustom}>Add Custom MCP</Button>}
       />
 

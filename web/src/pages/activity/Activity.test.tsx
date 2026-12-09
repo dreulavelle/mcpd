@@ -116,7 +116,7 @@ describe("the activity page", () => {
     stub([], []);
     renderWith(<Activity />);
 
-    expect(await screen.findByText(/Nothing has called a tool/)).toBeInTheDocument();
+    expect(await screen.findByText(/No tool calls in this period/)).toBeInTheDocument();
   });
 
   it("reports a host that is not keeping a record", async () => {

@@ -198,9 +198,7 @@ function OwnCertificate({ status }: { status: TLSStatus }) {
       {status.authority && (
         <div className="space-y-2">
           <p className="text-sm text-muted-foreground">
-            Browsers warn about it until they trust the authority that signed it.
-            Install that once on each computer, and it stays trusted when mcpd
-            renews the certificate.
+            Browsers warn until they trust the authority that signed it. Install that once per computer; renewals stay trusted.
           </p>
           <Button asChild variant="outline" size="sm">
             <a href="/api/tls/ca" download>Download mcpd's certificate authority</a>
@@ -292,9 +290,7 @@ function YourCertificate({ status, mayWrite, onChanged }: {
         </>
       ) : (
         <p className="text-sm text-muted-foreground">
-          None uploaded yet. Ask your company's certificate authority, or any
-          public one, for a server certificate covering the address this page is
-          on, then paste it here or choose the file.
+          None uploaded yet. Get a certificate for this page's address from your company or a public authority, then paste it or choose the file.
         </p>
       )}
       {!inUse && <p className="text-sm text-muted-foreground">{toServe}</p>}
@@ -371,9 +367,7 @@ function UploadCertificate({ replacing, onSaved }: {
   return (
     <form onSubmit={save} className="space-y-3">
       <p className="text-sm text-muted-foreground">
-        Paste the certificate issued for this dashboard, with its authority's
-        certificates after it, and its private key. One file holding all of it
-        can go in the first box.
+        Paste this dashboard's certificate, with its chain, and its private key. A single file with both can go in the first box.
       </p>
       <PemBox
         id="dashboard-certificate" label="Certificate" value={cert} onChange={setCert}

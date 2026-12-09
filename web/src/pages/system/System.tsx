@@ -98,9 +98,7 @@ function VersionBody({ status }: { status: UpdateStatus }) {
 
       {!status.enabled && (
         <Notice tone="neutral">
-          Update checking is off, so nothing knows whether a newer version
-          exists. Turn it on under Settings → Updates. It checks github.com on a
-          timer.
+          Update checking is off. Turn it on under Settings → Updates.
         </Notice>
       )}
 
@@ -306,16 +304,13 @@ function Restart() {
       <CardHeader>
         <CardTitle className="text-base">Restart</CardTitle>
         <p className="text-sm text-muted-foreground">
-          mcpd stops, and whatever runs it starts it again. Some settings say
-          they need this. Most changes take effect without one.
+          Restarts mcpd. Only needed when a setting says so.
         </p>
       </CardHeader>
       <CardContent>
         {sent ? (
           <Notice tone="neutral">
-            Restarting. Connectors reconnect on their own. If this page does not
-            come back within a minute, whatever runs mcpd did not start it
-            again.
+            Restarting. If this page isn't back within a minute, mcpd didn't start again.
           </Notice>
         ) : confirming ? (
           <div className="space-y-3">
