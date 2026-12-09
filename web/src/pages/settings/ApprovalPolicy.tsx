@@ -235,9 +235,7 @@ export function ApprovalPolicy() {
 
       {unreadable ? (
         <Notice tone="problem" icon={<TriangleAlert />}>
-          <strong>The saved rules can't be read.</strong> Every change is going
-          to a person, which is not what anybody set up. Nothing can be shown or
-          edited until the rules are replaced.
+          <strong>The saved rules can't be read.</strong> Until they're replaced, every change needs a person's approval.
           <span className="mt-1 block font-mono text-xs opacity-80">
             {unreadable.detail}
           </span>
@@ -276,7 +274,7 @@ export function ApprovalPolicy() {
           <div className="space-y-6">
             <Section
               title="Always ask"
-              description="A change matching one of these always goes to a person, with no exceptions. To let only Alice run something automatically, write her allow rule and nothing here."
+              description="Changes matching these always need a person's approval, with no exceptions."
               actions={mayWrite && (
                 <Button variant="outline" size="sm" onClick={() => add("")}>
                   Add an always-ask rule
@@ -744,9 +742,7 @@ function DefaultDecision({ policy, mayWrite, onSaved }: {
         </div>
         <p className="text-sm text-muted-foreground">{policy.default}</p>
         <p className="text-xs text-muted-foreground">
-          An always-ask rule below beats this, and beats an allow rule for the
-          same change. An allow rule runs as often as an assistant asks, with no
-          limit. Keep allow rules narrow.
+          Always-ask rules win over allow rules. An allow rule has no limit, so keep it narrow.
         </p>
       </CardContent>
     </Card>

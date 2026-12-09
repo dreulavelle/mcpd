@@ -70,3 +70,58 @@ export function parseHealth(message: string): Health {
     body,
   };
 }
+
+/**
+ * Why a plugin is not well, in a few plain words, or "" when its message does
+ * not say in a way that can be recognised.
+ *
+ * A plugin's diagnosis is written for the person fixing it and runs to a
+ * paragraph: cnMaestro's rejected key named the token address, two places to
+ * look and how regional shards differ. The overview needs the plugin and what
+ * kind of trouble it is in; the paragraph is on the plugin's page. Only the
+ * first sentence is read, because the advice after it names the very things
+ * -- certificates, addresses, settings -- that would misfile it.
+ */
+export function healthReason(message: string): string {
+  const h = parseHealth(message);
+  const s = h.title;
+  const status = h.status;
+  if (status === 401 || /\b(reject|refus|invalid|wrong|incorrect|expired|revoked|not accept|did not accept)\w*\b.{0,60}\b(credential|token|api key|key|password|secret|login|sign-?in)s?\b|\b(credential|token|api key|password|secret)s?\b.{0,40}\b(reject|refus|invalid|expired|revoked|wrong|incorrect)\w*|invalid_client|invalid_grant|unauthori[sz]ed|authfailed/i.test(s)) {
+    return "its credentials were rejected";
+  }
+  if (status === 403 || /\b(permission|forbidden|not allowed|scope)\b/i.test(s)) return "it's missing a permission";
+  if (/certificate/i.test(s)) return "there's a certificate problem";
+  if (status === 408 || status === 504 || status === 524 || /timed? ?out|took too long|deadline exceeded/i.test(s)) {
+    return "it isn't answering in time";
+  }
+  if (/could ?n[o']t (reach|connect)|cannot (reach|connect)|connection refused|no such host|unreachable|no route to host|dial tcp/i.test(s)) {
+    return "it can't be reached";
+  }
+  if (status === 429 || /rate.?limit|too many requests/i.test(s)) return "it's being rate limited";
+  if (status !== undefined && status >= 500) return "the service it uses is failing";
+  if (status === 404) return "its address wasn't found";
+  if (/not configured|not set\b|missing|waiting on|entered twice|share the address|\brequired\b|could not start/i.test(s)) {
+    return "its settings need attention";
+  }
+  return "";
+}
+
+/**
+ * A message cut to a line: addresses reduced to their host, a leading
+ * `package: ` dropped, parentheses of evidence removed, and at most `max`
+ * characters. For quoting what a plugin said where only a line fits.
+ */
+export function brief(message: string, max = 80): string {
+  let s = parseHealth(message).title
+    .replace(/https?:\/\/([^/\s]+)\S*/g, "$1")
+    .replace(/^[a-z0-9-]+:\s+/i, "")
+    .replace(/\s*\([^()]*(\([^()]*\)[^()]*)*\)/g, "")
+    .trim();
+  if (s.length > max) s = s.slice(0, max - 1).trimEnd().replace(/[,;:]$/, "") + "…";
+  return s;
+}
+
+/** The first letter up, for a reason that starts a sentence. */
+export function sentence(fragment: string): string {
+  return fragment ? fragment[0]!.toUpperCase() + fragment.slice(1) + "." : "";
+}

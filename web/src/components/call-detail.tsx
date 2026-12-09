@@ -30,8 +30,7 @@ export function CallDetail({ call }: { call: ToolCall }) {
         </blockquote>
       ) : (
         <p className="text-muted-foreground">
-          No reason was kept for this call. Calls recorded before mcpd 0.31
-          kept only whether they failed; the logs may still have it.
+          No reason was recorded for this call.
         </p>
       )}
       {call.correlation_id && (

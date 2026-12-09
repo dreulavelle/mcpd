@@ -105,10 +105,7 @@ export function ChatGPT() {
 
       {!rows ? <Loading rows={3} /> : rows.length === 0 ? (
         <Notice tone="neutral">
-          No accounts yet, so no tunnel can connect. Add one with an OpenAI
-          key that has Tunnels: Read and Use. An admin key and organization
-          ID are optional; with them, tunnels can be made from the Tunnels
-          page.
+          No accounts yet, so no tunnel can connect. Add one with an OpenAI key that has Tunnels: Read and Use.
         </Notice>
       ) : (
         <Card className="mt-4 overflow-hidden p-0">
@@ -612,18 +609,12 @@ function HowItFits() {
 
         <dt className="font-medium">Workspace ID</dt>
         <dd className="text-muted-foreground">
-          Names a ChatGPT workspace. A tunnel listed in a workspace appears in that workspace's
-          connector list. A tunnel made in the organisation alone may not appear in a ChatGPT
-          Enterprise or Edu workspace. Find workspaces, on an account, lists the workspaces this
-          organisation's tunnels already use.
+          The ChatGPT workspace its connectors appear in. Find workspaces lists the ones this organisation already uses.
         </dd>
 
         <dt className="font-medium">Pairing</dt>
         <dd className="text-muted-foreground">
-          Before OpenAI makes a tunnel that names a workspace, it checks that the workspace belongs
-          to the organisation. If it cannot confirm that, it refuses, and only OpenAI Support can
-          review it. mcpd checks each workspace when an account is saved and shows the result
-          beside it.
+          OpenAI only makes tunnels in a workspace it can confirm belongs to this organisation. Each workspace is checked when you save.
         </dd>
 
         <dt className="font-medium">Default workspace</dt>
@@ -639,8 +630,7 @@ function HowItFits() {
 
         <dt className="font-medium">Admin key</dt>
         <dd className="text-muted-foreground">
-          Makes and removes tunnels. It needs Tunnels: Read and Manage, and has to belong to the
-          organisation named above. Without one, tunnels can still run but cannot be made here.
+          Lets this page make and remove tunnels. Needs Tunnels: Read and Manage, in the organisation above.
         </dd>
       </dl>
       <p className="text-xs text-muted-foreground">

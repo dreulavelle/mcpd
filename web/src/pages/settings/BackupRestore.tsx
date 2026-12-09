@@ -175,9 +175,7 @@ function TakeBackup({ status }: { status: BackupStatus }) {
       <CardHeader>
         <CardTitle className="text-base">Back up</CardTitle>
         <p className="text-sm text-muted-foreground">
-          Everything this host holds: settings, accounts, groups, stored
-          credentials, and the history. The file is encrypted with the
-          passphrase you choose, and there is no way back into it without one.
+          Everything on this host, encrypted with a passphrase you choose. Without it, the file can't be opened.
         </p>
       </CardHeader>
       <CardContent>
@@ -325,9 +323,7 @@ function Restore({ status, onStaged }: {
       <CardHeader>
         <CardTitle className="text-base">Restore</CardTitle>
         <p className="text-sm text-muted-foreground">
-          Replaces everything on this host with the contents of an archive. The
-          archive is checked first. If it is sound, mcpd restarts to apply it,
-          and the database it replaces is kept.
+          Replaces everything on this host with an archive. It's checked first, then mcpd restarts to apply it. The current database is kept.
         </p>
       </CardHeader>
       <CardContent>

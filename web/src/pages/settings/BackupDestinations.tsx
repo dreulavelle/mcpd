@@ -86,9 +86,7 @@ export function BackupDestinations({ onChanged }: { onChanged?: () => void }) {
 
         {!rows ? <Loading rows={2} /> : rows.length === 0 ? (
           <Notice tone="neutral">
-            Nothing is set up yet, so a scheduled backup has nowhere to go. Add
-            a folder on this machine, a NAS over SFTP, a bucket, or a WebDAV
-            address.
+            No destinations yet, so backups have nowhere to go. Add a folder, an SFTP server, a bucket or a WebDAV address.
           </Notice>
         ) : (
           <ul className="divide-y rounded-lg border">
@@ -415,9 +413,7 @@ export function DestinationSheet({ destination, kinds, onClose, onSaved }: {
             {editing ? `Edit ${destination.name}` : "Add a destination"}
           </SheetTitle>
           <SheetDescription>
-            The password or key is stored encrypted and is never shown again.
-            Nothing already written at a destination is ever removed by editing
-            one.
+            Passwords and keys are stored encrypted and never shown again.
           </SheetDescription>
         </div>
 
@@ -634,10 +630,7 @@ export function DestinationSheet({ destination, kinds, onClose, onSaved }: {
                 onChange={(on) => set("allow_insecure", on)}
               />
               <Notice tone="attention">
-                Backblaze B2 keeps a version of every file it deletes, and keeps
-                charging for it. Retention will look like it is working and the
-                bill will not agree. Add a lifecycle rule on the bucket to
-                remove hidden versions after a few days.
+                Backblaze B2 keeps, and bills for, deleted files. Add a lifecycle rule on the bucket to remove hidden versions after a few days.
               </Notice>
             </>
           )}
@@ -695,9 +688,7 @@ export function DestinationSheet({ destination, kinds, onClose, onSaved }: {
             </Row>
             <Disclosure summary="Advanced">
               <p className="text-xs text-muted-foreground">
-                Also keep the newest archive in each of the last so many days,
-                weeks and months. The rules are added together: anything any of
-                them keeps is kept. Zero switches one off.
+                Also keep the newest archive from each recent day, week and month. Anything any rule keeps is kept; 0 turns a rule off.
               </p>
               <div className="grid gap-4 sm:grid-cols-3">
                 <Row label="Days" id="dest-keepdaily">
@@ -832,8 +823,7 @@ function HostKey({ fingerprint, host, port, onForget, busy }: {
   if (!fingerprint) {
     return (
       <p className="text-xs text-muted-foreground">
-        No key is recorded for this server yet. Press Test connection once this
-        is saved; mcpd records the key the server presents and shows it to you.
+        No key recorded yet. Save, then press Test connection to record the server's key.
       </p>
     );
   }

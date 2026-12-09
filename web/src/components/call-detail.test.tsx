@@ -26,7 +26,7 @@ describe("a failed call's detail", () => {
 
   it("says when no reason was kept, rather than showing nothing", () => {
     renderWith(<CallDetail call={{ ...failed, reason: undefined }} />);
-    expect(screen.getByText(/No reason was kept for this call/)).toBeInTheDocument();
+    expect(screen.getByText(/No reason was recorded for this call/)).toBeInTheDocument();
   });
 
   it("says a refusal is a refusal", () => {

@@ -119,7 +119,7 @@ export function ImportDialog({
           <DialogTitle>Add a remote MCP server</DialogTitle>
           <DialogDescription>
             {seedDocument === undefined
-              ? <>Paste the server's published <code className="font-mono">server.json</code>, or the <code className="font-mono">mcpServers</code> block from an editor's <code className="font-mono">mcp.json</code>. Any server in it that runs a local command is named and skipped — this host reaches servers over the network rather than running them itself.</>
+              ? <>Paste the server's published <code className="font-mono">server.json</code>, or the <code className="font-mono">mcpServers</code> block from an editor's <code className="font-mono">mcp.json</code>. Servers that run a local command are skipped.</>
               : <>Give it a name on this host. Nothing is served until you allow its tools.</>}
           </DialogDescription>
         </DialogHeader>
@@ -154,9 +154,7 @@ export function ImportDialog({
               </p>
             )}
             <p id="mcp-name-help" className="text-xs text-muted-foreground">
-              What this server is called everywhere else in mcpd. Lowercase
-              letters, digits, dashes or underscores, 2 to 32 characters,
-              starting with a letter — not the server's long published name.
+              Its name in mcpd: 2–32 lowercase letters, digits, dashes or underscores, starting with a letter.
             </p>
           </div>
 

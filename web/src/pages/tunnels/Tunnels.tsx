@@ -1041,8 +1041,7 @@ function MakeTunnel({ plugins, accounts, rows, notify, onRefused, onClose, onMad
         <DialogHeader>
           <DialogTitle>Make a tunnel</DialogTitle>
           <DialogDescription>
-            This makes the tunnel and connects it. Attaching it in ChatGPT is
-            the one step left, and this page walks you through it.
+            Makes the tunnel and connects it. Then attach it in ChatGPT; this page shows you how.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
@@ -1086,9 +1085,7 @@ function MakeTunnel({ plugins, accounts, rows, notify, onRefused, onClose, onMad
             <Notice tone="problem">
               OpenAI could not verify that {blocked.length === 1 ? "the workspace " : "the workspaces "}
               <span className="font-mono">{blocked.join(", ")}</span> belong{blocked.length === 1 ? "s" : ""} to
-              this account's organisation, so it will not make a tunnel there. Once OpenAI Support has
-              reviewed it, press Check on the account under Settings › ChatGPT; until then, remove the
-              workspace there to make tunnels without it.
+              this account's organisation. Ask OpenAI Support to review it, or remove the workspace under Settings › ChatGPT.
             </Notice>
           ) : (
             <p className="text-xs text-muted-foreground">

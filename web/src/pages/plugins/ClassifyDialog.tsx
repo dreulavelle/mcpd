@@ -45,9 +45,7 @@ function Annotations({ tool }: { tool: MCPTool }) {
         </div>
       )}
       <p className="text-xs text-muted-foreground">
-        These are the server's own claims, not checks anybody has made. Nothing
-        here relies on them. Read the description and what the tool accepts,
-        below, and decide from those.
+        These are the server's own claims, not checked. Decide from the description and what the tool accepts.
       </p>
     </div>
   );
@@ -133,10 +131,7 @@ export function ClassifyDialog({ server, tool, open, onOpenChange, onDone }: {
 
         {changed && (
           <Notice tone="attention" icon={<TriangleAlert />}>
-            <strong>This tool changed while you were reading it.</strong> Your
-            decision was not saved: it would have been about the old version,
-            not the one the server is offering now. Close this, read it again,
-            and decide.
+            <strong>This tool changed while you were reading it.</strong> Not saved: the server changed this tool. Close this, review it again, and decide.
             <span className="mt-2 block font-mono text-xs">
               was {tool.descriptor_hash.slice(0, 16)}…
               {current

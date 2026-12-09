@@ -44,7 +44,7 @@ describe("the certificates page", () => {
     stub([]);
     renderWith(<Certificates />);
 
-    expect(await screen.findByText(/Nothing added, which is right/)).toBeInTheDocument();
+    expect(await screen.findByText(/None added/)).toBeInTheDocument();
   });
 
   it("warns about a certificate that is about to expire", async () => {

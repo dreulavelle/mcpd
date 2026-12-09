@@ -6,16 +6,27 @@ import {
 import { usePoll } from "@/lib/hooks";
 import { Link } from "@/lib/router";
 import { useCanFn } from "@/lib/session";
+import { brief, healthReason } from "@/lib/health";
 import { Section } from "./chrome";
 import { StatusDot, type Tone } from "./status";
 import { Card, CardContent } from "@/components/ui/card";
 
-/** The first sentence of a paragraph, for a line that has room for one. */
-export function firstSentence(text: string): string {
-  const m = /^(.+?[.!?])(\s|$)/.exec(text.trim());
-  if (!m) return text.length > 140 ? text.slice(0, 140).trimEnd() + "…" : text;
-  const first = m[1]!;
-  return first.length < text.trim().length ? first + " …" : first;
+/**
+ * What went wrong, as the end of a line that has already named the thing:
+ * the kind of trouble when the message says, or a quoted line of it when it
+ * does not. The whole message is on the page the line links to.
+ */
+function why(message: string | undefined): string {
+  const text = message?.trim();
+  if (!text) return ".";
+  const reason = healthReason(text);
+  return reason ? `: ${reason}.` : `: “${brief(text)}”`;
+}
+
+/** The first sentence of something written for a person, for a line. */
+function lead(text: string | undefined): string {
+  const m = /^(.+?[.!?])(\s|$)/.exec(text?.trim() ?? "");
+  return m ? ` ${m[1]}` : text?.trim() ? ` ${text.trim()}` : "";
 }
 
 /** One thing somebody should look at, and where to look. */
@@ -51,14 +62,14 @@ export function attention(input: {
   if (input.chainBrokenAt !== null) {
     out.push({
       key: "chain", tone: "problem",
-      text: `The audit history has been altered: entry ${input.chainBrokenAt} does not follow the one before it.`,
+      text: `The audit log has been altered, starting at entry ${input.chainBrokenAt}.`,
       to: "/audit", linkLabel: "Audit",
     });
   }
   if (input.unknown.length > 0) {
     out.push({
       key: "unknown", tone: "attention",
-      text: `${plural(input.unknown.length, "change", "changes")} ended in an unknown state. Each may have landed; check the system before proposing it again.`,
+      text: `${plural(input.unknown.length, "change", "changes")} may or may not have gone through. Check before trying again.`,
       to: "/approvals?state=indeterminate", linkLabel: "See them",
     });
   }
@@ -66,12 +77,10 @@ export function attention(input: {
     if (p.health === "healthy") continue;
     out.push({
       key: `plugin:${p.name}`, tone: p.health === "degraded" ? "attention" : "problem",
-      // The message is written by the plugin or by whatever it talks to, so
-      // it is quoted rather than run into this line: the dashboard says what
-      // happened, and the quote is somebody else speaking. The first sentence
-      // only -- the whole diagnosis is on the plugin's page.
-      text: `${p.name} is ${p.health === "degraded" ? "having trouble" : "not working"}.${
-        p.health_message?.trim() ? ` It said: “${firstSentence(p.health_message)}”` : ""}`,
+      // The plugin and the kind of trouble. The diagnosis is the plugin's own
+      // paragraph and lives on its page; when it cannot be read as a kind,
+      // a line of it is quoted, because the plugin wrote it.
+      text: `${p.name} ${p.health === "degraded" ? "is having trouble" : "isn't working"}${why(p.health_message)}`,
       to: `/plugins/${encodeURIComponent(p.name)}`, linkLabel: p.name,
     });
   }
@@ -79,7 +88,7 @@ export function attention(input: {
   if (waiting.length > 0) {
     out.push({
       key: "instances", tone: "attention",
-      text: `${plural(waiting.length, "plugin is", "plugins are")} switched on but not serving: ${waiting.map((i) => i.name).join(", ")}. Each is waiting on a setting.`,
+      text: `Waiting on settings: ${waiting.map((i) => i.name).join(", ")}.`,
       to: "/plugins", linkLabel: "Plugins",
     });
   }
@@ -88,25 +97,25 @@ export function attention(input: {
     if (t.upstream === "missing") {
       out.push({
         key: `tunnel-gone:${t.tunnel_id}`, tone: "problem",
-        text: `${name(t)} points at a tunnel this account cannot use. Move it to the account that owns it, or forget it.`,
+        text: `${name(t)} uses a tunnel this account can't reach.`,
         to: "/tunnels", linkLabel: "Tunnels",
       });
     } else if (t.state === "failed" && !t.next_retry_at) {
       out.push({
         key: `tunnel-failed:${t.tunnel_id}`, tone: "problem",
-        text: `${name(t)} has stopped.${t.message ? ` ${t.message}` : ""}`,
+        text: `${name(t)} has stopped.${lead(t.message)}`,
         to: "/tunnels", linkLabel: "Tunnels",
       });
     } else if (t.state === "failed") {
       out.push({
         key: `tunnel-retrying:${t.tunnel_id}`, tone: "attention",
-        text: `${name(t)} is down. mcpd is trying again (attempt ${t.attempts ?? 1}).${t.message ? ` ${t.message}` : ""}`,
+        text: `${name(t)} is down. Retrying.`,
         to: "/tunnels", linkLabel: "Tunnels",
       });
     } else if (t.degraded) {
       out.push({
         key: `tunnel-degraded:${t.tunnel_id}`, tone: "attention",
-        text: `${name(t)} is connected but nothing is getting through, and the connection keeps reporting errors.`,
+        text: `${name(t)} is connected, but nothing is getting through.`,
         to: "/tunnels", linkLabel: "Tunnels",
       });
     }
@@ -115,14 +124,14 @@ export function attention(input: {
     if (s.pending > 0) {
       out.push({
         key: `pending:${s.name}`, tone: "attention",
-        text: `${s.name} offers ${plural(s.pending, "tool", "tools")} nobody has allowed yet. Tools that are not allowed are not served.`,
+        text: `${s.name} has ${plural(s.pending, "new tool", "new tools")} waiting to be allowed.`,
         to: `/plugins/${encodeURIComponent(s.name)}`, linkLabel: s.name,
       });
     }
     if (s.enabled && s.discovery.error?.trim()) {
       out.push({
         key: `discovery:${s.name}`, tone: "attention",
-        text: `${s.name} could not be asked what it offers. It said: “${firstSentence(s.discovery.error)}”`,
+        text: `${s.name} couldn't list its tools${why(s.discovery.error)}`,
         to: `/plugins/${encodeURIComponent(s.name)}`, linkLabel: s.name,
       });
     }
@@ -140,15 +149,15 @@ export function attention(input: {
     out.push({
       key: "certificates", tone: expired > 0 ? "problem" : "attention",
       text: expired > 0
-        ? `${plural(expired, "trusted certificate has", "trusted certificates have")} expired. Anything that relies on it can no longer connect.`
-        : `${plural(certs.length, "trusted certificate", "trusted certificates")} expiring soon.`,
+        ? `${plural(expired, "trusted certificate has", "trusted certificates have")} expired.`
+        : `${plural(certs.length, "trusted certificate expires", "trusted certificates expire")} soon.`,
       to: "/settings/certificates", linkLabel: "Certificates",
     });
   }
   if (input.updates?.update_available && input.updates.latest) {
     out.push({
       key: "update", tone: "info",
-      text: `mcpd ${input.updates.latest} is available; this host runs ${input.updates.current}.`,
+      text: `mcpd ${input.updates.latest} is available (you have ${input.updates.current}).`,
       to: "/system", linkLabel: "System",
     });
   }

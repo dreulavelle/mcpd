@@ -12,7 +12,8 @@ import {
 import { principalWords, unprefixed, when } from "@/lib/format";
 import { usePoll } from "@/lib/hooks";
 import { Link, useRouter } from "@/lib/router";
-import { parseHealth, statusTone, statusWords } from "@/lib/health";
+import { Evidence } from "@/components/evidence";
+import { brief, healthReason, parseHealth, sentence, statusTone, statusWords } from "@/lib/health";
 import { useCan } from "@/lib/session";
 import {
   Copyable, Detail, Loading, Notice, PageHeader, Section,
@@ -163,8 +164,7 @@ function Body({ name, plugin, instance, settings, tunnels, onChanged, guide }: {
 
         {runtime === "mcp" && (
           <Notice tone="info">
-            This server is run by somebody else. It cannot suggest changes, and
-            only the tools an administrator has allowed are served.
+            This server runs elsewhere. Only the tools you allow are served.
           </Notice>
         )}
 
@@ -530,13 +530,18 @@ function RemoveControl({ name, instance, runtime, onChanged }: {
 }
 
 /**
- * The plugin's diagnosis, laid out: the upstream's status and reference as
- * facts to quote, the first sentence as the headline, and the explanation
- * as the paragraph it is. This is the page with room for it; the table has
- * only the number.
+ * What is wrong, in a line, with the plugin's own diagnosis one click away.
+ *
+ * The diagnosis is written for whoever fixes it and runs to a paragraph of
+ * console page names and addresses; leading with it buried the one thing a
+ * person needs first -- what kind of trouble this is. The upstream's status
+ * and reference stay beside the line as facts to quote.
  */
 function HealthNotice({ health, message }: { health: string; message: string }) {
   const h = parseHealth(message);
+  const reason = healthReason(message);
+  const headline = reason ? sentence(reason) : brief(message, 140);
+  const more = reason || headline !== message.trim();
   return (
     <Notice tone={health === "degraded" ? "attention" : "problem"}>
       <span className="block space-y-2">
@@ -554,8 +559,12 @@ function HealthNotice({ health, message }: { health: string; message: string }) 
             )}
           </span>
         )}
-        <strong className="block font-medium">{h.title}</strong>
-        {h.body && <span className="block text-sm opacity-90">{h.body}</span>}
+        <strong className="block font-medium">{headline}</strong>
+        {more && (
+          <Evidence label="What it said">
+            <span className="block text-sm opacity-90">{message}</span>
+          </Evidence>
+        )}
       </span>
     </Notice>
   );

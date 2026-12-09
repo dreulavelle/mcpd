@@ -42,7 +42,7 @@ describe("the backup destinations list", () => {
   it("says an empty list is why a scheduled backup has nowhere to go", async () => {
     stub([]);
     renderWith(<BackupDestinations />);
-    expect(await screen.findByText(/nowhere to go/i)).toBeInTheDocument();
+    expect(await screen.findByText(/backups have nowhere to go/i)).toBeInTheDocument();
   });
 
   /**
@@ -121,7 +121,7 @@ describe("the backup destinations list", () => {
     expect(screen.queryByLabelText("Port")).not.toBeInTheDocument();
     // B2 hides a deleted file rather than removing it, and keeps charging for
     // it, so retention looks like it is working and the bill disagrees.
-    expect(screen.getByText(/Backblaze B2 keeps a version/)).toBeInTheDocument();
+    expect(screen.getByText(/Backblaze B2 keeps, and bills for, deleted files/)).toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText("Kind"), "webdav");
     expect(screen.getByLabelText("Address")).toBeInTheDocument();
@@ -484,7 +484,7 @@ describe("the backup destinations list", () => {
     await user.click(await screen.findByRole("button", { name: "Add destination" }));
     await user.selectOptions(screen.getByLabelText("Kind"), "sftp");
     expect(screen.getByLabelText("Send backups here")).toBeDisabled();
-    expect(screen.getByText(/press Test connection/)).toBeInTheDocument();
+    expect(screen.getByText(/Save, then press Test connection/)).toBeInTheDocument();
   });
 
   // Removing a destination stops backups going there and cannot be undone from

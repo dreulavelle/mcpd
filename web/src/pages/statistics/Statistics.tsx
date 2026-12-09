@@ -100,9 +100,7 @@ function Body({ stats }: { stats: Stats }) {
   if (totals.calls === 0) {
     return (
       <EmptyState title="Nothing has been called yet">
-        Once an assistant calls a tool on this host, what it did and how long it
-        took is recorded here and kept. Connect a client from the Clients page
-        to get started.
+        Nothing yet. Connect a client from the Clients page to start.
       </EmptyState>
     );
   }
@@ -141,10 +139,7 @@ function Body({ stats }: { stats: Stats }) {
       <EveryTool stats={stats} />
 
       <p className="text-xs text-muted-foreground">
-        Token figures are an estimate. This host is the server and never sees
-        what a model was actually charged, so they are the bytes it sent —
-        counted twice, because the protocol carries a result as structured
-        content and again as text — divided by {stats.bytes_per_token}.
+        Token figures are an estimate: mcpd never sees what a model was actually charged.
       </p>
     </div>
   );

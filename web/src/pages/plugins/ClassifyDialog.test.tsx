@@ -60,7 +60,7 @@ describe("classifying a remote tool", () => {
     expect(screen.getByText("What the server says about it")).toBeInTheDocument();
     expect(screen.getByText("Read-only: yes")).toBeInTheDocument();
     expect(
-      screen.getByText(/Nothing here relies on them/i),
+      screen.getByText(/the server's own claims, not checked/i),
     ).toBeInTheDocument();
   });
 

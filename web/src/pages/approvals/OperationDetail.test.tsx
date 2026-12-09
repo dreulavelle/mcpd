@@ -91,7 +91,7 @@ describe("an indeterminate outcome", () => {
     );
 
     expect(await screen.findByText(/This may have landed/i)).toBeInTheDocument();
-    expect(screen.getByText(/a retry would apply the change a second time/i))
+    expect(screen.getByText(/the change may apply twice/i))
       .toBeInTheDocument();
     // Nobody read the system back, which is a third answer and not a tick.
     // `indeterminate` is not terminal, so keying this proof on `terminal` told

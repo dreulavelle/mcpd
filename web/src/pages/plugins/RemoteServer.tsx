@@ -221,7 +221,7 @@ function Body({ server, tools, toolsError, onChanged }: {
 
       <Section
         title="Tools"
-        description="A new tool is not served until you allow it. If the server changes what a tool does, it comes back here for another look."
+        description="New or changed tools aren't served until you allow them."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <NativeSelect
@@ -448,10 +448,7 @@ function Headers({ server, mayAdminister, onChanged }: {
       <CardContent className="space-y-4">
         {server.declares_no_credential && headers.length === 0 && (
           <Notice tone="info">
-            This server does not name a credential. That may be right — some
-            servers need none — but it is the usual reason a check comes back
-            refused. If that happens, add the header the server asks for and
-            fill in its value on the Settings page.
+            No credential is set, and some servers need none. If the check is refused, add the header the server asks for, then fill in its value on the Settings page.
           </Notice>
         )}
 
@@ -510,8 +507,7 @@ function Headers({ server, mayAdminister, onChanged }: {
               </label>
             </div>
             <p className="text-sm text-muted-foreground">
-              The exact header the server expects. Its value is a credential, so
-              you type it on the Settings page, where it is stored encrypted.
+              The header the server expects. Enter its value on the Settings page.
             </p>
             <div className="flex gap-2">
               <Button disabled={busy || !name.trim()} onClick={add}>
