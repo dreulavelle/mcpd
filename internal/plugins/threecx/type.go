@@ -2,7 +2,9 @@ package threecx
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spoked/mcpd/internal/plugins"
@@ -127,6 +129,17 @@ func Type() plugins.Type {
 				return nil, fmt.Errorf("3cx: %w", err)
 			}
 			return New(deps, c)
+		},
+		Check: func(cfg map[string]any) error {
+			var c Config
+			if err := decode(cfg, &c); err != nil {
+				return err
+			}
+			c.withDefaults()
+			if err := c.Validate(); err != nil {
+				return errors.New(strings.TrimPrefix(err.Error(), "3cx: "))
+			}
+			return nil
 		},
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -274,4 +275,51 @@ func (a *App) settingsCatalog() *settings.Catalog {
 	// Stable order, so the settings page does not reshuffle between requests.
 	sort.Slice(groups, func(i, j int) bool { return groups[i].Name < groups[j].Name })
 	return settings.NewCatalog(groups...)
+}
+
+// checkPluginRow asks an instance's type whether it would start with its
+// table holding row: added when id is empty, in place of that row otherwise.
+// A type with no Check, or an instance this host cannot find, is not refused
+// here; the rebuild after the save still reports what it finds.
+func (a *App) checkPluginRow(ctx context.Context, instance, field, id string, row map[string]any) error {
+	var inst *Instance
+	for _, candidate := range a.instances(ctx) {
+		if candidate.Name == instance {
+			inst = &candidate
+			break
+		}
+	}
+	if inst == nil || inst.Runtime == plugins.RuntimeMCP || a.pluginRows == nil {
+		return nil
+	}
+	t, ok := a.types.Lookup(inst.Type)
+	if !ok || t.Check == nil {
+		return nil
+	}
+	cfg, err := a.resolveFields(ctx, instance, t.Settings)
+	if err != nil {
+		return nil
+	}
+	stored, err := a.pluginRows.List(ctx, instance, field)
+	if err != nil {
+		return nil
+	}
+	rows := make([]map[string]any, 0, len(stored)+1)
+	for _, r := range stored {
+		if r.ID == id {
+			rows = append(rows, row)
+			continue
+		}
+		merged := make(map[string]any, len(r.Data)+len(r.Secrets))
+		maps.Copy(merged, r.Data)
+		for k, v := range r.Secrets {
+			merged[k] = v
+		}
+		rows = append(rows, merged)
+	}
+	if id == "" {
+		rows = append(rows, row)
+	}
+	cfg[field] = rows
+	return t.Check(cfg)
 }

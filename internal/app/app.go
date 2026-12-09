@@ -670,6 +670,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 			Catalog:            a.settingsCatalog,
 			PluginRows:         a.pluginRows,
 			PluginRowsChanged:  func(instance string) { a.reconcileDetached(instance) },
+			CheckPluginRow:     a.checkPluginRow,
 			PluginType: func(instance string) string {
 				for _, inst := range a.instances(context.Background()) {
 					if inst.Name == instance {

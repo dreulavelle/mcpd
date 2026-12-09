@@ -325,10 +325,8 @@ func (c Config) Validate() error {
 		// or not they claim the same business. A business with two systems has
 		// two addresses; that is what makes them two.
 		if other, taken := seenHost[hostKey(u)]; taken {
-			return fmt.Errorf("3cx: %s and %s share the address %s; that is one phone "+
-				"system entered twice, so one of them is pointed at the wrong place. A "+
-				"business with more than one phone system has a different address for "+
-				"each", other, label, u.Host)
+			return fmt.Errorf("3cx: %s and %s have the same address, %s. Each phone "+
+				"system has its own address, so this one is entered twice", other, label, u.Host)
 		}
 		seenHost[hostKey(u)] = label
 		if strings.ContainsAny(s.Extension, " \t\r\n") {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -211,6 +212,9 @@ func (s *Server) handleAddPluginRow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in, problems := readRow(decl, req, nil)
+	if len(problems) == 0 {
+		problems = s.checkRow(r.Context(), instance, field, "", in, nil)
+	}
 	if len(problems) > 0 {
 		s.writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "invalid_row", "problems": problems})
 		return
@@ -249,6 +253,9 @@ func (s *Server) handleUpdatePluginRow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in, problems := readRow(decl, req, &existing)
+	if len(problems) == 0 {
+		problems = s.checkRow(r.Context(), instance, field, id, in, &existing, req.ClearSecrets...)
+	}
 	if len(problems) > 0 {
 		s.writeJSON(w, r, http.StatusBadRequest, map[string]any{"error": "invalid_row", "problems": problems})
 		return
@@ -310,6 +317,33 @@ func (s *Server) findRow(ctx context.Context, instance, field, id string) (sqlit
 
 // rowsChanged tells the host an instance's configuration moved, so the plugin
 // is rebuilt with its new rows the way it is when a setting changes.
+// checkRow asks the plugin whether it would run with the row as submitted.
+// The row is whole: a secret left blank on an edit is the one already stored,
+// because that is what the plugin would be given.
+func (s *Server) checkRow(ctx context.Context, instance, field, id string, in rowInput, existing *sqlite.PluginRow, clearing ...string) []string {
+	if s.opts.CheckPluginRow == nil {
+		return nil
+	}
+	row := make(map[string]any, len(in.data)+len(in.secrets))
+	if existing != nil {
+		for k, v := range existing.Secrets {
+			if !slices.Contains(clearing, k) {
+				row[k] = v
+			}
+		}
+	}
+	for k, v := range in.data {
+		row[k] = v
+	}
+	for k, v := range in.secrets {
+		row[k] = v
+	}
+	if err := s.opts.CheckPluginRow(ctx, instance, field, id, row); err != nil {
+		return []string{err.Error()}
+	}
+	return nil
+}
+
 func (s *Server) rowsChanged(instance string) {
 	if s.opts.PluginRowsChanged != nil {
 		s.opts.PluginRowsChanged(instance)

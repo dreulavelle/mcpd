@@ -37,6 +37,14 @@ type Type struct {
 	Guide Guide
 	// New builds an instance from resolved settings.
 	New func(deps Deps, cfg map[string]any) (Plugin, error)
+	// Check, when set, says whether New would accept these settings, without
+	// building anything or reaching anywhere. A row of a table setting is
+	// saved on its own and the plugin rebuilt afterwards, so without it a row
+	// the plugin refuses is saved anyway and the plugin goes on running its
+	// old settings; with it, the save is refused on the form it was typed
+	// into. Its error is shown there as it is, so it is a sentence for the
+	// person filling the form in.
+	Check func(cfg map[string]any) error
 }
 
 // Guide is a type's getting-started notes for the people who will use it.

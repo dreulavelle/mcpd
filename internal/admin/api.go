@@ -168,6 +168,10 @@ type Options struct {
 	// leaves those endpoints answering that the feature is unavailable.
 	PluginRows        PluginRows
 	PluginRowsChanged func(instance string)
+	// CheckPluginRow asks the plugin whether it would accept its table with
+	// this row in it -- added when id is empty, replacing that row otherwise.
+	// row holds every column, secrets included. Nil, or a nil error, saves.
+	CheckPluginRow func(ctx context.Context, instance, field, id string, row map[string]any) error
 
 	// Accounts backs the sign-in form and the Users page. It is separate from
 	// Verifier because the two authenticate different callers: a person with a

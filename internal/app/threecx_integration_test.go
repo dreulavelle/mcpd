@@ -277,6 +277,28 @@ func TestThreecx_ANewCustomerOrSystemNeedsNoRestart(t *testing.T) {
 	if strings.Contains(body, "no customer here is called") {
 		t.Errorf("the new customer should resolve by alias immediately: %s", body)
 	}
+
+	// A row the plugin would refuse is refused before it is saved. It used to
+	// be saved, and the rebuild after it failed, so the plugin went on serving
+	// its old customers while the table showed the new one -- ten times in one
+	// afternoon, for one business entered under two names.
+	twice := map[string]any{"name": "Globex Roofing LLC", "host": "globex.invalid", "extension": "100", "customer": "", "password": "pw"}
+	err = a.checkPluginRow(ctx, "pbx", "customers", "", twice)
+	if err == nil || !strings.Contains(err.Error(), "same address") || strings.HasPrefix(err.Error(), "3cx:") {
+		t.Errorf("a second row on one address should be refused in a sentence: %v", err)
+	}
+	// Editing the row that holds the address is not a clash with itself.
+	rows, err = a.pluginRows.List(ctx, "pbx", "customers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Identity == "Globex Roofing" {
+			if err := a.checkPluginRow(ctx, "pbx", "customers", row.ID, twice); err != nil {
+				t.Errorf("renaming a row in place should be accepted: %v", err)
+			}
+		}
+	}
 }
 
 // systems reads list_customers over the MCP endpoint and returns each
