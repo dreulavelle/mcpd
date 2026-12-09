@@ -8,12 +8,14 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +67,11 @@ type gap struct {
 	From  time.Time `json:"from"`
 	To    time.Time `json:"to"`
 	Error string    `json:"error"`
+	// Before and After are the leg ids of the slices on either side, read
+	// already. The call log answers a window with the legs on its edges as
+	// well, so reading the stretch later would write those a second time.
+	Before []string `json:"before,omitempty"`
+	After  []string `json:"after,omitempty"`
 }
 
 // callJob is a report's record, as it is on disk.
@@ -465,33 +472,100 @@ func (p *Plugin) readReport(ctx context.Context, acct *account, job *callJob) er
 		case <-time.After(pause):
 		}
 	}
+	if err := p.fillGaps(ctx, acct, job, f, loc); err != nil {
+		return err
+	}
 	p.reports.mu.Lock()
-	job.Stats.settle(job.To.Add(callQuiet), loc)
+	job.Stats.settle(job.To.Add(callQuiet), loc, job.Gaps)
 	p.reports.mu.Unlock()
 	return nil
 }
 
+// fillGaps goes back over the stretches that could not be read, once the
+// window has been walked: by then an outage that caused them has usually
+// passed, and a report that comes back partial for a minute's restart is one
+// somebody has to notice, resume and wait for. A stretch that still fails
+// stays named, narrowed to what was not read, for a resume to try again.
+func (p *Plugin) fillGaps(ctx context.Context, acct *account, job *callJob, f *os.File, loc *time.Location) error {
+	for i := 0; ; {
+		p.reports.mu.Lock()
+		n := len(job.Gaps)
+		p.reports.mu.Unlock()
+		if i >= n {
+			return nil
+		}
+		filled, err := p.fillGap(ctx, acct, job, f, loc, i)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil && (permanent(err) || errors.Is(err, errUnwritten)) {
+			return err
+		}
+		if !filled {
+			i++
+		}
+	}
+}
+
+var errUnwritten = errors.New("the report could not be written")
+
+// fillGap reads gap i from its start, a slice at a time, and reports whether
+// all of it was read, in which case it is gone from the list.
+func (p *Plugin) fillGap(ctx context.Context, acct *account, job *callJob, f *os.File, loc *time.Location, i int) (bool, error) {
+	p.reports.mu.Lock()
+	g := job.Gaps[i]
+	width := min(job.Width, g.To.Sub(g.From))
+	p.reports.mu.Unlock()
+	prev := g.Before
+	for {
+		lo, hi := g.From, g.From.Add(width)
+		if hi.After(g.To) {
+			hi = g.To
+		}
+		began := time.Now()
+		rows, _, err := p.reportSlice(ctx, acct, job, lo, hi)
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if isTooSlow(err) && hi.Sub(lo) > minSlice {
+			width = max(hi.Sub(lo)/2, minSlice)
+			continue
+		}
+		if err != nil {
+			p.reports.mu.Lock()
+			job.Gaps[i].Error = err.Error()
+			serr := p.reports.save(job)
+			p.reports.mu.Unlock()
+			if serr != nil {
+				return false, fmt.Errorf("%w: %w", errUnwritten, serr)
+			}
+			return false, err
+		}
+		skip := prev
+		if hi.Equal(g.To) {
+			skip = append(slices.Clip(skip), g.After...)
+		}
+		ids, err := p.recordFill(f, job, i, rows, skip, hi, loc)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", errUnwritten, err)
+		}
+		acct.client.log.DebugContext(ctx, "3cx call report stretch read again",
+			"job", job.ID, "from", lo, "to", hi, "rows", len(rows), "took", time.Since(began))
+		if hi.Equal(g.To) {
+			return true, nil
+		}
+		g.From, prev = hi, ids
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(reportPause):
+		}
+	}
+}
+
 // recordSlice adds one slice to the file and the totals, and saves both.
 func (p *Plugin) recordSlice(f *os.File, job *callJob, rows []callRecord, hi time.Time, loc *time.Location, bad *gap, took time.Duration) error {
-	last := make(map[string]bool, len(job.Last))
-	for _, id := range job.Last {
-		last[id] = true
-	}
-	// One id can repeat within a slice as well.
-	seen := make(map[string]bool, len(rows))
-	var keep, write []callRecord
-	for _, r := range rows {
-		if r.Cdr != "" {
-			if last[r.Cdr] || seen[r.Cdr] {
-				continue
-			}
-			seen[r.Cdr] = true
-		}
-		keep = append(keep, r)
-		if job.Direction == "" || strings.HasPrefix(strings.ToLower(r.Direction), job.Direction) {
-			write = append(write, r)
-		}
-	}
+	keep, write, ids := sift(job, rows, job.Last)
 	n, err := appendCSV(f, write, loc, false)
 	if err != nil {
 		return err
@@ -499,28 +573,29 @@ func (p *Plugin) recordSlice(f *os.File, job *callJob, rows []callRecord, hi tim
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	ids := make([]string, 0, len(seen))
-	for id := range seen {
-		ids = append(ids, id)
-	}
 	j := p.reports
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	for _, r := range keep {
-		if at, err := time.Parse(time.RFC3339, r.Start); err == nil {
-			job.Stats.leg(r, at)
-		}
+	lo := job.At
+	last := len(job.Gaps) - 1
+	switch {
+	case bad != nil && last >= 0 && job.Gaps[last].To.Equal(bad.From):
+		// One outage is one stretch, however many slices it spanned.
+		job.Gaps[last].To, job.Gaps[last].Error = bad.To, bad.Error
+	case bad != nil:
+		bad.Before = job.Last
+		job.Gaps = append(job.Gaps, *bad)
+	case last >= 0 && job.Gaps[last].To.Equal(lo) && job.Gaps[last].After == nil:
+		job.Gaps[last].After = ids
 	}
-	job.Stats.settle(hi.Add(-callQuiet), loc)
+	job.Stats.tally(keep, hi.Add(-callQuiet), loc, job.Gaps)
 	job.Read += len(rows)
 	job.Repeats += len(rows) - len(keep)
 	job.Written += len(write)
 	job.Slices++
 	job.Bytes += n
 	job.At = hi
-	if bad != nil {
-		job.Gaps = append(job.Gaps, *bad)
-	} else {
+	if bad == nil {
 		job.Last = ids
 		if took < quickRead {
 			job.Width = min(job.Width*2, maxSlice)
@@ -532,6 +607,60 @@ func (p *Plugin) recordSlice(f *os.File, job *callJob, rows []callRecord, hi tim
 		}
 	}
 	return j.save(job)
+}
+
+// recordFill adds rows read from gap i, up to hi, to the file and the totals,
+// and narrows the gap to what is left of it. The rows land at the end of the
+// file rather than in time order: it is a series of compressed pieces, and
+// putting one back in the middle would mean writing the whole file again.
+func (p *Plugin) recordFill(f *os.File, job *callJob, i int, rows []callRecord, skip []string, hi time.Time, loc *time.Location) ([]string, error) {
+	keep, write, ids := sift(job, rows, skip)
+	n, err := appendCSV(f, write, loc, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Sync(); err != nil {
+		return nil, err
+	}
+	j := p.reports
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if hi.Before(job.Gaps[i].To) {
+		job.Gaps[i].From, job.Gaps[i].Before = hi, ids
+	} else {
+		job.Gaps = slices.Delete(job.Gaps, i, i+1)
+	}
+	job.Stats.tally(keep, job.At.Add(-callQuiet), loc, job.Gaps)
+	job.Read += len(rows)
+	job.Repeats += len(rows) - len(keep)
+	job.Written += len(write)
+	job.Slices++
+	job.Bytes += n
+	return ids, j.save(job)
+}
+
+// sift drops the rows already read -- on the edge of the slice before, or
+// twice in this one -- and picks out the ones the file is for.
+func sift(job *callJob, rows []callRecord, skip []string) (keep, write []callRecord, ids []string) {
+	last := make(map[string]bool, len(skip))
+	for _, id := range skip {
+		last[id] = true
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		if r.Cdr != "" {
+			if last[r.Cdr] || seen[r.Cdr] {
+				continue
+			}
+			seen[r.Cdr] = true
+			ids = append(ids, r.Cdr)
+		}
+		keep = append(keep, r)
+		if job.Direction == "" || strings.HasPrefix(strings.ToLower(r.Direction), job.Direction) {
+			write = append(write, r)
+		}
+	}
+	return keep, write, ids
 }
 
 // reportSlice reads one slice, trying again when the failure is the passing

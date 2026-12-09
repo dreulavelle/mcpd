@@ -44,7 +44,7 @@ type reportArgs struct {
 	Until     string `json:"until,omitempty" jsonschema:"last day or time, as 2026-11-30; a date includes that whole day"`
 	Timezone  string `json:"timezone,omitempty" jsonschema:"zone for days and hours, as America/New_York; defaults to UTC"`
 	Direction string `json:"direction,omitempty" jsonschema:"only these legs in the CSV: inbound, outbound or internal; totals always cover all"`
-	Resume    string `json:"resume,omitempty" jsonschema:"job_id of an interrupted, failed or cancelled report to go on with; leave the window out"`
+	Resume    string `json:"resume,omitempty" jsonschema:"job_id of an interrupted, failed, cancelled or partial report to go on with; a partial one reads its missing stretches again. Leave the window out"`
 	Cancel    string `json:"cancel,omitempty" jsonschema:"job_id of a report to stop"`
 }
 
@@ -64,14 +64,21 @@ type ReportStatus struct {
 	Repeats  int     `json:"repeats_dropped"`
 	Batches  int     `json:"batches"`
 	// BatchesLeft is an estimate: batches change size as they go.
-	BatchesLeft int    `json:"batches_left_about"`
-	Retries     int    `json:"retries"`
-	Gaps        []gap  `json:"missing,omitempty"`
-	FileBytes   int64  `json:"file_bytes"`
-	Started     string `json:"started_at"`
-	Finished    string `json:"finished_at,omitempty"`
-	Error       string `json:"error,omitempty"`
-	Note        string `json:"note,omitempty"`
+	BatchesLeft int              `json:"batches_left_about"`
+	Retries     int              `json:"retries"`
+	Gaps        []missingStretch `json:"missing,omitempty"`
+	FileBytes   int64            `json:"file_bytes"`
+	Started     string           `json:"started_at"`
+	Finished    string           `json:"finished_at,omitempty"`
+	Error       string           `json:"error,omitempty"`
+	Note        string           `json:"note,omitempty"`
+}
+
+// missingStretch is a stretch a report could not read, as a caller sees it.
+type missingStretch struct {
+	From  time.Time `json:"from"`
+	To    time.Time `json:"to"`
+	Error string    `json:"error"`
 }
 
 func (p *Plugin) statusOfReport(acct *account, job *callJob) ReportStatus {
@@ -83,22 +90,23 @@ func (p *Plugin) statusOfReport(acct *account, job *callJob) ReportStatus {
 		From: job.From.UTC().Format(time.RFC3339), To: job.To.UTC().Format(time.RFC3339),
 		Timezone: job.Timezone, At: job.At.UTC().Format(time.RFC3339), RowsRead: job.Read,
 		Written: job.Written, Repeats: job.Repeats, Batches: job.Slices, Retries: job.Retries,
-		Gaps: slices.Clone(job.Gaps), FileBytes: job.Bytes,
-		Started: job.Started.UTC().Format(time.RFC3339), Error: job.Error}
+		FileBytes: job.Bytes,
+		Started:   job.Started.UTC().Format(time.RFC3339), Error: job.Error}
 	if left := job.To.Sub(job.At); left > 0 && job.Width > 0 {
 		st.BatchesLeft = int((left + job.Width - 1) / job.Width)
 	}
 	if !job.Finished.IsZero() {
 		st.Finished = job.Finished.UTC().Format(time.RFC3339)
 	}
-	if len(st.Gaps) > 10 {
-		st.Gaps = st.Gaps[:10]
+	for _, g := range job.Gaps[:min(len(job.Gaps), 10)] {
+		st.Gaps = append(st.Gaps, missingStretch{From: g.From, To: g.To, Error: g.Error})
 	}
 	switch job.State {
 	case jobRunning:
 		st.Note = "still reading; ask again in a minute"
 	case jobPartial:
-		st.Note = "some stretches could not be read, so every number here is too low; see missing"
+		st.Note = "some stretches could not be read even on a second try, so every number here is too low; " +
+			"see missing, and aggregate_call_history with resume tries them again"
 	case jobInterrupted, jobFailed, jobCancelled:
 		st.Note = "stopped part way, so these numbers cover only up to read_up_to; aggregate_call_history with resume goes on"
 	}
@@ -127,7 +135,7 @@ func (p *Plugin) startReport(_ context.Context, args reportArgs) (ReportStatus, 
 		p.reports.mu.Lock()
 		state := job.State
 		p.reports.mu.Unlock()
-		if state != jobInterrupted && state != jobFailed && state != jobCancelled {
+		if state != jobInterrupted && state != jobFailed && state != jobCancelled && state != jobPartial {
 			return ReportStatus{}, fmt.Errorf("that report is %s, so there is nothing to resume", state)
 		}
 		if err := p.beginReport(acct, job); err != nil {
