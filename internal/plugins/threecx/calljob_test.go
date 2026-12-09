@@ -559,3 +559,66 @@ func TestRegionsOf(t *testing.T) {
 		t.Error("a malformed Regions list must be refused when saved")
 	}
 }
+
+// Saving a setting builds a new plugin, starts it, and shuts the old one down.
+// That shutdown used to cancel every running report, which the new plugin then
+// read back as interrupted and nothing started again: adding a customer
+// stopped an hours-long report. The new plugin takes the report over instead.
+func TestReport_OutlivesASettingsSave(t *testing.T) {
+	f := &reportPBX{legs: dayOfLegs("2026-09-01", 24), gate: make(chan struct{})}
+	dir := t.TempDir()
+	old := f.plugin(t, dir)
+	if err := old.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	id := start(t, old, reportArgs{Since: "2026-09-01", Until: "2026-09-01"}).JobID
+	for f.reads.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	saved := f.plugin(t, dir)
+	if err := saved.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	close(f.gate)
+	r := finish(t, saved, id, "")
+	if r.State != jobDone || r.Written != 24 {
+		t.Errorf("the report should run on under the new plugin: state %s written %d error %q", r.State, r.Written, r.Error)
+	}
+	// And the last plugin to go still stops what is running.
+	if err := saved.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	saved.reports.mu.Lock()
+	closed := saved.reports.closed
+	saved.reports.mu.Unlock()
+	if !closed {
+		t.Error("the last plugin's shutdown should close the reports")
+	}
+}
+
+// A 503 that comes back at once is the phone system restarting, not a slice
+// too wide. It used to narrow the slice to the minimum within a second and
+// then record each stretch of the outage as missing, leaving the report
+// partial and every later slice capped. It is tried again instead.
+func TestReport_ABriefOutageLeavesNoGap(t *testing.T) {
+	var n atomic.Int32
+	f := &reportPBX{legs: dayOfLegs("2026-09-01", 24), fail: func(lo, hi time.Time) int {
+		if n.Add(1) <= 6 {
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	}}
+	p := f.plugin(t, t.TempDir())
+	id := start(t, p, reportArgs{Since: "2026-09-01", Until: "2026-09-01"}).JobID
+	r := finish(t, p, id, "")
+	if r.State != jobDone || len(r.Gaps) != 0 || r.Written != 24 {
+		t.Errorf("a brief outage should cost retries, not stretches: state %s gaps %v written %d", r.State, r.Gaps, r.Written)
+	}
+	job, _ := p.reports.get(id, p.accounts[0].id)
+	if job.Ceil != 0 {
+		t.Errorf("a failure that came back at once should not cap the slice width, got %s", job.Ceil)
+	}
+}
