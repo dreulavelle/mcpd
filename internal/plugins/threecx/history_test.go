@@ -392,3 +392,93 @@ func TestCallHistory_ACutForSizeKeepsACursor(t *testing.T) {
 		t.Errorf("want 480 rows once each, got %d", len(seen))
 	}
 }
+
+// The newest slice ends at the present, so legs keep arriving in it between
+// pages. A cursor that counted rows moved with them: the second page repeated
+// the first page's rows. It names the last row handed back instead.
+func TestCallHistory_ACursorIgnoresLegsArrivingBetweenPages(t *testing.T) {
+	at, _ := time.Parse(time.RFC3339, "2026-11-30T23:30:00Z")
+	var starts []time.Time
+	for i := range 29 {
+		starts = append(starts, at.Add(time.Duration(i)*time.Minute))
+	}
+	f := &fakeCallLog{starts: starts}
+	p := f.plugin(t, "2026-12-01T00:00:00Z")
+	first := searchCalls(t, p, callHistoryArgs{Limit: 5})
+	if first.NextCursor == "" || first.Returned != 5 {
+		t.Fatalf("want five rows and a cursor, got %d", first.Returned)
+	}
+	for _, s := range []string{"23:59:20", "23:59:30", "23:59:40"} {
+		late, _ := time.Parse(time.RFC3339, "2026-11-30T"+s+"Z")
+		f.starts = append(f.starts, late)
+	}
+	second := searchCalls(t, p, callHistoryArgs{Limit: 5, Cursor: first.NextCursor})
+	seen := map[string]bool{}
+	for _, c := range first.Calls {
+		seen[c.At] = true
+	}
+	for _, c := range second.Calls {
+		if seen[c.At] {
+			t.Errorf("the second page repeated %s", c.At)
+		}
+	}
+	if len(second.Calls) == 0 || second.Calls[0].At != "2026-11-30T23:53:00Z" {
+		t.Errorf("the second page should begin with the sixth newest row, got %+v", second.Calls)
+	}
+}
+
+// A call into a ring group of three that one of them answered has two
+// unanswered legs, and missed_only listed it as missed -- twice. A missed call
+// is one no person picked up; a queue answering does not count as one.
+func TestCallHistory_MissedOnlyMeansNobodyAnswered(t *testing.T) {
+	var checks []string
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == loginPath {
+			fmt.Fprintf(w, `{"Status":"AuthSuccess","Token":{"access_token":%q,"expires_in":3600}}`, testToken)
+			return
+		}
+		// Every leg starts at 23:40; a window that does not hold it has none.
+		m := windowOf.FindStringSubmatch(r.URL.Path)
+		lo, _ := time.Parse(time.RFC3339, m[1])
+		hi, _ := time.Parse(time.RFC3339, m[2])
+		inside := !lo.After(time.Date(2026, 11, 30, 23, 40, 0, 0, time.UTC)) && hi.After(time.Date(2026, 11, 30, 23, 40, 0, 0, time.UTC))
+		legs := func(rows ...string) {
+			if !inside {
+				rows = nil
+			}
+			fmt.Fprintf(w, `{"value":[%s]}`, strings.Join(rows, ","))
+		}
+		leg := func(call, dn, kind string, answered bool) string {
+			return fmt.Sprintf(`{"CdrId":"%s-%s","MainCallHistoryId":%q,"StartTime":"2026-11-30T23:40:00Z","Direction":"Inbound","CallType":%q,"Answered":%v,"DestinationDn":%q}`,
+				call, dn, call, kind, answered, dn)
+		}
+		filter := r.URL.Query().Get("$filter")
+		if strings.Contains(filter, "MainCallHistoryId") {
+			checks = append(checks, filter)
+			legs(leg("c1", "101", "Extension", true), leg("c3", "800", "Queue", true))
+			return
+		}
+		if filter != "Answered eq false" {
+			t.Errorf("missed_only should ask for unanswered legs, got %q", filter)
+		}
+		legs(leg("c1", "100", "Extension", false), leg("c1", "102", "Extension", false),
+			leg("c2", "101", "Extension", false), leg("c3", "102", "Extension", false))
+	})
+	p := pluginFor(t, srv.Client(), System{Name: "Acme", Host: srv.URL, Extension: "100", Password: "right-password"})
+	at, _ := time.Parse(time.RFC3339, "2026-12-01T00:00:00Z")
+	firstClient(p).now = func() time.Time { return at }
+	firstClient(p).limiter.SetLimit(1e6)
+
+	r := searchCalls(t, p, callHistoryArgs{MissedOnly: true, Since: "2026-11-30T23:00:00Z", Until: "2026-12-01T00:00:00Z"})
+	var calls []string
+	for _, c := range r.Calls {
+		calls = append(calls, c.CallID)
+	}
+	if !slices.Equal(calls, []string{"c2", "c3"}) {
+		t.Errorf("only the calls nobody answered should be missed, got %v", calls)
+	}
+	if len(checks) != 1 || !strings.Contains(checks[0], "'c1'") || !strings.Contains(checks[0], "'c3'") {
+		t.Errorf("one check should ask about every candidate call, got %q", checks)
+	}
+}

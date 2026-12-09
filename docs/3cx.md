@@ -626,6 +626,29 @@ other arguments unchanged, for the next rows. It is the right tool for "what
 happened to this call", not for counting a month: a quarter at a large site is
 two million rows. A report counts them on the server instead.
 
+**Missed calls.** Each row of a search is one leg of a call, and the totals on
+an answer are `answered_legs` and `unanswered_legs`, not calls. A call into a
+ring group of three that one person answered is one answered leg and two
+unanswered ones. `missed_only` asks a second question to get past that: of the
+calls with an unanswered leg, which did a person answer (an answered leg to an
+extension or an outside number, as a call report counts it)? Those calls are
+left out. A queue or a greeting answering does not count as a person picking up.
+Measured over one busy hour, the unanswered legs were 684 legs in 598 calls,
+and the calls nobody answered were 326. On a system old enough to answer from
+`CallHistoryView`, there is no id joining the legs of a call, so `missed_only`
+can only keep unanswered legs there, and the answer's `note` says so.
+
+**Mid-call cursors.** A `next_cursor` names the last row it handed back, not a
+count of rows. The newest slice of a search ends at the present, so legs keep
+arriving in it between pages, and a count moved with them.
+
+**Reports and interruptions.** Saving a setting on the Plugins page rebuilds
+the plugin, and a running report carries on under the new one, using the
+connection it started with. A timeout or a 502, 503 or 504 that comes back
+within fifteen seconds is retried with a growing wait. Only a slow failure, or
+an answer cut off for size, narrows the batches for the rest of the run, since
+the phone system's front end gives up on a slow query at sixty seconds.
+
 **Dates and times.** The same rules apply to searches and reports:
 
 - A date alone (`2026-11-30`) means that whole day, in `timezone`.
