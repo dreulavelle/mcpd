@@ -208,6 +208,16 @@ What the host does with it:
 Every row write rebuilds the instance, the way a scalar change does, so a
 customer added on the page is reachable without a restart.
 
+A row is saved on its own and the instance rebuilt afterwards, so a row that is
+fine by itself but that the plugin refuses alongside the others -- the same
+address entered under two names -- would be saved, the rebuild would fail, and
+the plugin would go on serving its old rows while the table showed the new
+one. A type that sets `Check` is asked first, with the table as it would be
+after the write, and its error is shown on the row as the reason it was not
+saved. `Check` builds nothing and reaches nowhere; it is usually `decode`
+followed by the config's own `Validate`, with the package prefix dropped,
+since the sentence is read on the form.
+
 What it does *not* do is narrow access. Authorization is per plugin instance,
 so a caller who may reach the instance may ask about every row in it. A
 collection is for the case where that is right -- one MSP's technicians and

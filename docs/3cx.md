@@ -649,6 +649,17 @@ within fifteen seconds is retried with a growing wait. Only a slow failure, or
 an answer cut off for size, narrows the batches for the rest of the run, since
 the phone system's front end gives up on a slow query at sixty seconds.
 
+**Missing stretches are read again.** A batch that still fails after its
+retries is set aside as missing and the report goes on; back-to-back failures
+are one stretch. Once the window has been walked, every missing stretch is read
+again, by then usually past whatever caused it, and only one that fails a
+second time leaves the report `partial`. `resume` on a partial report tries its
+missing stretches once more. A call with legs either side of a stretch is
+counted from the legs that were read, and taken back out and counted once,
+whole, when the stretch is filled -- so totals are never a call too many. The
+re-read legs go at the end of the CSV rather than in time order, because the
+file is a series of compressed pieces; sort by `start` to put them in place.
+
 **Dates and times.** The same rules apply to searches and reports:
 
 - A date alone (`2026-11-30`) means that whole day, in `timezone`.
@@ -718,7 +729,8 @@ inputs `search_call_history` takes: the list should include `cursor`,
 `direction` and `timezone`.
 
 **Interrupted.** Progress is saved after every batch. A restart leaves a report
-`interrupted`; `resume` goes on with it. Nothing resumes on its own, because
+`interrupted`; `resume` goes on with it, and with a `partial` one, whose missing
+stretches it reads again. Nothing resumes on its own, because
 starting mcpd must not sign in to a phone system.
 
 **Going back.** No migration and no stored setting changes meaning, so the

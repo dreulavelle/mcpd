@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -391,9 +392,9 @@ func TestStats_CountsCalls(t *testing.T) {
 		leg("10", "e", at, "Internal", "Extension", "100", "101", true),
 	} {
 		ts, _ := time.Parse(time.RFC3339, l.Start)
-		s.leg(l, ts)
+		s.leg(l, ts, time.UTC)
 	}
-	s.settle(time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC), time.UTC)
+	s.settle(time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC), time.UTC, nil)
 	got := s.Total.totals("", "")
 	want := CallTotals{Calls: 5, Outbound: 1, Inbound: 3, Internal: 1, Answered: 4, Unanswered: 1, AnswerRate: 80,
 		OutAnswered: 1, Forwarded: 1, Transferred: 1, Legs: 10, TalkMinutes: 5, AvgTalk: 75, AvgRing: 10}
@@ -418,9 +419,9 @@ func TestStats_TimesAndMonths(t *testing.T) {
 	s := newCallStats()
 	for i, at := range []string{"2026-11-01T03:30:00Z", "2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z", "2026-11-02T04:59:00Z"} {
 		ts, _ := time.Parse(time.RFC3339, at)
-		s.leg(leg(fmt.Sprint(i), fmt.Sprint(i), at, "Outbound", "External", "100", "1", true), ts)
+		s.leg(leg(fmt.Sprint(i), fmt.Sprint(i), at, "Outbound", "External", "100", "1", true), ts, loc)
 	}
-	s.settle(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), loc)
+	s.settle(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), loc, nil)
 	if s.Groups["day"]["2026-10-31"].Calls != 1 || s.Groups["day"]["2026-11-01"].Calls != 3 || s.Groups["hour"]["01:00"].Calls != 2 {
 		t.Errorf("days %v hours %v", s.rows("", "day", time.Time{}, time.Time{}, loc), s.rows("", "hour", time.Time{}, time.Time{}, loc))
 	}
@@ -620,5 +621,119 @@ func TestReport_ABriefOutageLeavesNoGap(t *testing.T) {
 	job, _ := p.reports.get(id, p.accounts[0].id)
 	if job.Ceil != 0 {
 		t.Errorf("a failure that came back at once should not cap the slice width, got %s", job.Ceil)
+	}
+}
+
+// gapPBX is a day of calls, one of which has a leg either side of noon, with
+// noon unreadable while broken is set.
+func gapPBX(broken *atomic.Bool) *reportPBX {
+	noon := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	legs := dayOfLegs("2026-09-01", 24)
+	// One call with a leg on each side of the stretch that fails, 07:00 to
+	// 15:00 as the slices fall, and one inside it. The phone system also sends
+	// the ten minutes before a window, so the legs at 06:55 and 14:55 arrive
+	// with the slices either side and again when the stretch is read.
+	legs = append(legs,
+		leg("held-1", "call-held", "2026-09-01T06:55:00Z", "Inbound", "Queue", "10000", "800", true),
+		leg("held-2", "call-held", "2026-09-01T08:05:00Z", "Inbound", "Extension", "10000", "100", true),
+		leg("held-3", "call-held", "2026-09-01T14:55:00Z", "Inbound", "Extension", "10000", "101", false))
+	slices.SortFunc(legs, func(a, b callRecord) int { return strings.Compare(a.Start, b.Start) })
+	return &reportPBX{legs: legs, overlap: true, fail: func(lo, hi time.Time) int {
+		if broken.Load() && !lo.After(noon) && hi.After(noon) {
+			return http.StatusInternalServerError
+		}
+		return 0
+	}}
+}
+
+// A stretch that fails while the window is walked is read again at the end.
+// Reports used to keep every such stretch as missing until somebody noticed
+// and resumed -- and resuming a partial report was refused -- so a minute's
+// restart of the phone system left a quarter's report too low for good. The
+// call straddling the stretch is counted once, and no leg is written twice
+// although the phone system sends the legs on a window's edge as well.
+func TestReport_ReadsAFailedStretchAgain(t *testing.T) {
+	var broken atomic.Bool
+	broken.Store(true)
+	f := gapPBX(&broken)
+	inner := f.fail
+	var failed atomic.Int32
+	f.fail = func(lo, hi time.Time) int {
+		st := inner(lo, hi)
+		// Mended once the walk has gone well past noon.
+		if st != 0 && failed.Add(1) > reportRetries {
+			broken.Store(false)
+		}
+		return st
+	}
+	p := f.plugin(t, t.TempDir())
+	id := start(t, p, reportArgs{Since: "2026-09-01", Until: "2026-09-01"}).JobID
+	r := finish(t, p, id, "")
+	if r.State != jobDone || len(r.Gaps) != 0 {
+		t.Fatalf("the stretch should have been read again: state %s gaps %+v", r.State, r.Gaps)
+	}
+	if r.Written != 27 || r.Totals.Calls != 25 || r.Totals.Legs != 27 {
+		t.Errorf("want 27 legs in 25 calls, got written %d calls %d legs %d", r.Written, r.Totals.Calls, r.Totals.Legs)
+	}
+	seen := map[string]bool{}
+	for _, row := range download(t, p, id) {
+		if seen[row[2]] {
+			t.Errorf("leg %s written twice", row[2])
+		}
+		seen[row[2]] = true
+	}
+}
+
+// A report left partial is resumed by reading its missing stretches, and the
+// totals it already settled are corrected rather than added to.
+func TestReport_ResumingAPartialReportFillsItsGaps(t *testing.T) {
+	var broken atomic.Bool
+	broken.Store(true)
+	f := gapPBX(&broken)
+	dir := t.TempDir()
+	p := f.plugin(t, dir)
+	id := start(t, p, reportArgs{Since: "2026-09-01", Until: "2026-09-01"}).JobID
+	r := finish(t, p, id, "")
+	if r.State != jobPartial || len(r.Gaps) != 1 || r.Gaps[0].From.Hour() != 7 || r.Gaps[0].To.Hour() != 15 {
+		t.Fatalf("should be partial with the stretch the legs are placed around: %+v", r.ReportStatus)
+	}
+	broken.Store(false)
+	start(t, p, reportArgs{Resume: id})
+	r = finish(t, p, id, "")
+	if r.State != jobDone || len(r.Gaps) != 0 || r.Written != 27 || r.Totals.Calls != 25 || r.Totals.Legs != 27 {
+		t.Fatalf("after resuming: state %s gaps %d written %d %+v", r.State, len(r.Gaps), r.Written, r.Totals)
+	}
+	// The straddling call was counted from the legs either side; now it is one
+	// call of three, in the hour it began, and its queue is counted once.
+	job, _ := p.reports.get(id, p.accounts[0].id)
+	if got := job.Stats.Groups["hour"]["06:00"]; got == nil || got.Calls != 2 || got.Legs != 4 {
+		t.Errorf("06:00 should hold the hourly call and the straddling one: %+v", got)
+	}
+	if got := job.Stats.Groups["queue"]["800"]; got == nil || got.Calls != 1 {
+		t.Errorf("the queue should count the call once: %+v", got)
+	}
+	if len(job.Stats.Edge) != 0 {
+		t.Errorf("nothing should be kept once no stretch is missing: %d", len(job.Stats.Edge))
+	}
+}
+
+// Taking a call back out leaves no breakdown row of zeros behind.
+func TestStats_ACallTakenBackOutLeavesNoRow(t *testing.T) {
+	s := newCallStats()
+	at := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	gaps := []gap{{From: at.Add(time.Hour), To: at.Add(2 * time.Hour)}}
+	s.leg(leg("1", "a", at.Format(time.RFC3339), "Outbound", "External", "100", "1", true), at, time.UTC)
+	s.settle(at.Add(time.Minute), time.UTC, gaps)
+	if s.Total.Calls != 1 || s.Edge["a"] == nil {
+		t.Fatalf("a call beside a stretch is counted and kept: total %d edge %v", s.Total.Calls, s.Edge)
+	}
+	later := at.Add(90 * time.Minute)
+	s.leg(leg("2", "a", later.Format(time.RFC3339), "Outbound", "External", "100", "1", false), later, time.UTC)
+	if s.Total.Calls != 0 || len(s.Groups["day"]) != 0 {
+		t.Errorf("reopening should take the call back out: total %d days %v", s.Total.Calls, s.Groups["day"])
+	}
+	s.settle(at.Add(24*time.Hour), time.UTC, nil)
+	if s.Total.Calls != 1 || s.Total.Legs != 2 || s.Groups["hour"]["10:00"].Calls != 1 {
+		t.Errorf("one call of two legs: %+v", s.Total)
 	}
 }

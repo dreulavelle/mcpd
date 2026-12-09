@@ -52,32 +52,33 @@ type tally struct {
 	RingLegs                               int
 }
 
-func (t *tally) add(o *openCall) {
-	t.Calls++
-	t.Legs += o.Legs
+// add counts a call n times: 1 to count it, -1 to take it back out.
+func (t *tally) add(o *openCall, n int) {
+	t.Calls += n
+	t.Legs += n * o.Legs
 	switch {
 	case o.In:
-		t.Inbound++
+		t.Inbound += n
 	case o.Out:
-		t.Outbound++
+		t.Outbound += n
 	default:
-		t.Internal++
+		t.Internal += n
 	}
 	if len(o.Answered) > 0 {
-		t.Answered++
+		t.Answered += n
 		if !o.In && o.Out {
-			t.OutAnswered++
+			t.OutAnswered += n
 		}
 	}
 	if len(o.Answered) > 1 {
-		t.Transferred++
+		t.Transferred += n
 	}
 	if o.In && o.Out {
-		t.Forwarded++
+		t.Forwarded += n
 	}
-	t.Talk += o.Talk
-	t.Ring += o.Ring
-	t.RingLegs += o.RingLegs
+	t.Talk += float64(n) * o.Talk
+	t.Ring += float64(n) * o.Ring
+	t.RingLegs += n * o.RingLegs
 }
 
 // directory is what turns a number on a leg into a department or a trunk.
@@ -94,6 +95,11 @@ type callStats struct {
 	Groups map[string]map[string]*tally
 	Total  tally
 	Dir    directory
+	// Edge are counted calls close enough to a stretch that could not be read
+	// that some of their legs may be in it. Kept so that reading the stretch
+	// later can take such a call back out and count it once, whole, rather
+	// than counting its two halves as two calls.
+	Edge map[string]*openCall `json:",omitempty"`
 }
 
 func newCallStats() *callStats {
@@ -154,8 +160,13 @@ func (s *callStats) byRegion(prefix string, regions map[string]string) []CallTot
 	return out
 }
 
-func (s *callStats) leg(r callRecord, at time.Time) {
+func (s *callStats) leg(r callRecord, at time.Time, loc *time.Location) {
 	id := firstNonBlank(r.Main, r.Cdr)
+	if o := s.Edge[id]; o != nil {
+		s.apply(o, loc, -1)
+		delete(s.Edge, id)
+		s.Open[id] = o
+	}
 	o := s.Open[id]
 	if o == nil {
 		o = &openCall{First: at, Last: at}
@@ -206,6 +217,17 @@ func (s *callStats) leg(r callRecord, at time.Time) {
 	}
 }
 
+// tally adds a slice's legs and counts the calls that have gone quiet.
+// Called with the report's lock held.
+func (s *callStats) tally(rows []callRecord, quiet time.Time, loc *time.Location, gaps []gap) {
+	for _, r := range rows {
+		if at, err := time.Parse(time.RFC3339, r.Start); err == nil {
+			s.leg(r, at, loc)
+		}
+	}
+	s.settle(quiet, loc, gaps)
+}
+
 // external tells two outside numbers on one trunk apart.
 func external(r callRecord) string {
 	if r.CallType == "External" {
@@ -214,18 +236,46 @@ func external(r callRecord) string {
 	return ""
 }
 
-// settle counts every call whose last leg is before the mark.
-func (s *callStats) settle(before time.Time, loc *time.Location) {
+// settle counts every call whose last leg is before the mark, and keeps the
+// ones beside a stretch still to be read where a leg arriving later can find
+// them.
+func (s *callStats) settle(before time.Time, loc *time.Location, gaps []gap) {
 	for id, o := range s.Open {
 		if o.Last.Before(before) {
-			s.count(o, loc)
+			s.apply(o, loc, 1)
 			delete(s.Open, id)
+			if nearGap(o, gaps) {
+				if s.Edge == nil {
+					s.Edge = map[string]*openCall{}
+				}
+				s.Edge[id] = o
+			}
+		}
+	}
+	for id, o := range s.Edge {
+		if !nearGap(o, gaps) {
+			delete(s.Edge, id)
 		}
 	}
 }
 
-func (s *callStats) count(o *openCall, loc *time.Location) {
-	s.Total.add(o)
+// nearGap reports whether a call could have legs in one of the stretches: it
+// comes within callQuiet of one, which is as far apart as two legs of one call
+// are taken to be.
+func nearGap(o *openCall, gaps []gap) bool {
+	for _, g := range gaps {
+		if o.Last.Add(callQuiet).After(g.From) && o.First.Add(-callQuiet).Before(g.To) {
+			return true
+		}
+	}
+	return false
+}
+
+// apply counts a call into every total and breakdown, or with n of -1 takes
+// it back out. A breakdown row left with no calls goes, so that it is not
+// listed as a row of zeros.
+func (s *callStats) apply(o *openCall, loc *time.Location, n int) {
+	s.Total.add(o, n)
 	at := o.First.In(loc)
 	year, week := at.ISOWeek()
 	dir := "internal"
@@ -256,11 +306,19 @@ func (s *callStats) count(o *openCall, loc *time.Location) {
 	// swamped by the inbound calls the same people answered.
 	for _, prefix := range []string{"", dir + "/"} {
 		for group, key := range keys {
-			s.in(prefix+group, key).add(o)
+			s.tallyIn(prefix+group, key, o, n)
 		}
 		for q := range o.Queues {
-			s.in(prefix+"queue", q).add(o)
+			s.tallyIn(prefix+"queue", q, o, n)
 		}
+	}
+}
+
+func (s *callStats) tallyIn(group, key string, o *openCall, n int) {
+	t := s.in(group, key)
+	t.add(o, n)
+	if t.Calls <= 0 {
+		delete(s.Groups[group], key)
 	}
 }
 

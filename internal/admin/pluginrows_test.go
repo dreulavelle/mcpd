@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -150,6 +151,52 @@ func TestPluginRows_ValidatesBeforeWriting(t *testing.T) {
 	dup := map[string]any{"values": map[string]string{"name": "acme", "host": "b.example", "password": "p"}}
 	if w := request(t, s, http.MethodPost, rowsKey, dup); w.Code != http.StatusConflict {
 		t.Errorf("a duplicate name should be a conflict, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The plugin is asked about a row before it is stored, with the whole row: a
+// secret left blank on an edit is the stored one, since that is what the
+// plugin would run with. What it says is shown as the row's problem.
+func TestPluginRows_ThePluginIsAskedFirst(t *testing.T) {
+	s, store, rebuilt := newRowsDashboard(t, auth.RoleAdministrator)
+	type asked struct {
+		id  string
+		row map[string]any
+	}
+	var got []asked
+	s.opts.CheckPluginRow = func(_ context.Context, instance, field, id string, row map[string]any) error {
+		got = append(got, asked{id, row})
+		if instance != "pbx" || field != "customers" {
+			t.Errorf("asked about %s %s", instance, field)
+		}
+		if row["host"] == "taken.example" {
+			return errors.New("Acme and Globex have the same address, taken.example.")
+		}
+		return nil
+	}
+	w := request(t, s, http.MethodPost, rowsKey, map[string]any{"values": map[string]string{
+		"name": "Acme", "host": "a.example", "password": "first",
+	}})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("add: %d %s", w.Code, w.Body.String())
+	}
+	created := decodeRow(t, w.Body.String())
+	if len(got) != 1 || got[0].id != "" || got[0].row["password"] != "first" {
+		t.Errorf("a new row is asked about whole, with no id: %+v", got)
+	}
+
+	w = request(t, s, http.MethodPatch, rowsKey+"/"+created.ID, map[string]any{"values": map[string]string{
+		"name": "Acme", "host": "taken.example", "password": "",
+	}})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "same address") {
+		t.Errorf("the plugin's refusal should be the row's problem: %d %s", w.Code, w.Body.String())
+	}
+	if len(got) != 2 || got[1].id != created.ID || got[1].row["password"] != "first" {
+		t.Errorf("an edit is asked about by id, with the kept secret: %+v", got)
+	}
+	rows, _ := store.List(context.Background(), "pbx", "customers")
+	if rows[0].Data["host"] != "a.example" || len(*rebuilt) != 1 {
+		t.Errorf("a refused edit changes nothing: %+v rebuilt %v", rows[0].Data, *rebuilt)
 	}
 }
 
