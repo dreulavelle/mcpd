@@ -70,29 +70,28 @@ func odataString(v string) string {
 	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
 }
 
-// odataSearch renders a caller's text as a $search expression, with every term
-// quoted as a phrase.
+// odataSearch renders a caller's text as a $search expression: one quoted
+// phrase, whatever was typed.
 //
 // $search is parsed by the phone system rather than matched literally, and its
 // lexer only reads a bare term that starts like an identifier: searching the
 // event log for a phone number came back as "The query specified in the URI is
 // not valid. Syntax error: character '3' is not valid at position 0", which
 // reads as the phone system being broken rather than as the number needing
-// quotes. Quoting also keeps a term that happens to be an operator word (AND,
-// OR, NOT) or that carries punctuation from being read as syntax. Terms are
-// joined with AND, which is what putting them side by side already meant.
+// quotes. So the text is quoted.
+//
+// And it is one phrase, because one term is all 3CX takes. Measured on 20.0.9:
+// "SIP trunk" as a phrase is answered, while "SIP" AND "trunk", OR, NOT,
+// parentheses and two terms side by side are each refused with "Invalid search
+// Term". Joining the words with AND made every search of more than one word
+// fail. A quote the caller typed is dropped rather than escaped, since the
+// whole text is already the phrase it was there to mark.
 func odataSearch(v string) string {
-	terms := strings.Fields(v)
-	if len(terms) == 0 {
+	phrase := strings.Join(strings.Fields(strings.ReplaceAll(v, `"`, " ")), " ")
+	if phrase == "" {
 		return ""
 	}
-	quoted := make([]string, 0, len(terms))
-	for _, t := range terms {
-		t = strings.ReplaceAll(t, `\`, `\\`)
-		t = strings.ReplaceAll(t, `"`, `\"`)
-		quoted = append(quoted, `"`+t+`"`)
-	}
-	return strings.Join(quoted, " AND ")
+	return `"` + strings.ReplaceAll(phrase, `\`, `\\`) + `"`
 }
 
 // parseTime reads a caller's timestamp. Parsed rather than passed through,

@@ -375,7 +375,11 @@ setting.
 recorded `Groups` refusing a `$select` of two properties; on 20.0.9 it does
 not.)
 
-`$search` works on `Users` and `EventLogs`. `$filter` with `contains()`, `eq`
+`$search` works on `Users` and `EventLogs`, and takes exactly one term: a
+word, or a quoted phrase. `"SIP trunk"` is answered; `"SIP" AND "trunk"`,
+`OR`, `NOT`, parentheses and two terms side by side are each refused with
+"Invalid search Term", so `search_events` sends the caller's whole text as
+one phrase. `$filter` with `contains()`, `eq`
 on strings and booleans, and `eq` on an enum written as a plain string
 (`Type eq 'Error'`, `Type eq 'Queue'`) all work.
 

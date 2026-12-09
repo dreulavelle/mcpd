@@ -389,7 +389,7 @@ func (p *Plugin) listActiveCalls(ctx context.Context, args activeCallsArgs) (Act
 type eventsArgs struct {
 	Customer string `json:"customer,omitempty" jsonschema:"which customer's phone system, by business name or alias; needed when this instance serves more than one"`
 	System   string `json:"system,omitempty" jsonschema:"which of that customer's phone systems; the id list_customers gives, when it has more than one"`
-	Query    string `json:"query,omitempty" jsonschema:"text to look for, searched by the phone system: an extension, a trunk name, part of an error"`
+	Query    string `json:"query,omitempty" jsonschema:"text to look for, searched by the phone system as one phrase: an extension, a trunk name, part of an error. Several words match only when they appear together in that order, so one distinctive word finds more"`
 	Type     string `json:"type,omitempty" jsonschema:"only this severity: Error, Warning or Info"`
 	Source   string `json:"source,omitempty" jsonschema:"only events from a source whose name contains this, e.g. SIP Server"`
 	Since    string `json:"since,omitempty" jsonschema:"only events at or after this time, as 2026-09-01T14:00:00Z or 2026-09-01"`
