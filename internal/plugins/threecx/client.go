@@ -319,7 +319,7 @@ func (c *Client) read(ctx context.Context, path string, q url.Values, retryAuth 
 	if resp.StatusCode == http.StatusOK && int64(len(raw)) == limit {
 		// Cut off at our ceiling. Asking for less is what fixes it.
 		c.observe("error", elapsed)
-		return nil, &tooSlow{fmt.Sprintf("3cx: %s answered with more than %s; ask for a "+
+		return nil, &tooSlow{cut: true, text: fmt.Sprintf("3cx: %s answered with more than %s; ask for a "+
 			"shorter time window or fewer rows", label(path), sizeText(limit))}
 	}
 
@@ -389,7 +389,7 @@ func (c *Client) explainTransport(err error, what string) error {
 			"answer on the mcpd Plugins page if the phone system is simply slow to reach",
 			c.root, waited)
 	}
-	return &tooSlow{fmt.Sprintf("3cx: %s while %s: %s. A large phone system can take longer than "+
+	return &tooSlow{text: fmt.Sprintf("3cx: %s while %s: %s. A large phone system can take longer than "+
 		"that on a wide question: ask for fewer rows, a shorter time window or one "+
 		"extension, or raise how long to wait for an answer on the mcpd Plugins page",
 		c.root, what, waited)}

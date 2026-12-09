@@ -85,13 +85,24 @@ func missing(err error) bool {
 
 // tooSlow is a read that ran out of time, on either side. A type because it is
 // the one failure a smaller question fixes, so a search can ask one.
-type tooSlow struct{ text string }
+type tooSlow struct {
+	text string
+	// cut is an answer stopped at our size ceiling rather than a timeout: the
+	// same question gets the same answer, so asking again only spends the
+	// download a second time.
+	cut bool
+}
 
 func (t *tooSlow) Error() string { return t.text }
 
 func isTooSlow(err error) bool {
 	var t *tooSlow
 	return errors.As(err, &t)
+}
+
+func isCut(err error) bool {
+	var t *tooSlow
+	return errors.As(err, &t) && t.cut
 }
 
 // statusError is a refusal with the status it came with, so a caller can tell
@@ -214,7 +225,7 @@ func explainStatus(status int, path string, body []byte) error {
 	// whole day in 50, and is cut off at 60 with this status; no timeout on our
 	// side can change that, because the limit is theirs.
 	if status == 502 || status == 503 || status == 504 {
-		return &tooSlow{fmt.Sprintf("3cx: the phone system took too long over %s and its own "+
+		return &tooSlow{text: fmt.Sprintf("3cx: the phone system took too long over %s and its own "+
 			"front end cut the request off (HTTP %d). The address is fine and nothing "+
 			"is broken -- the query is more than this system can answer in the time it "+
 			"allows itself. Ask for less: a narrower time window is what helps most, "+

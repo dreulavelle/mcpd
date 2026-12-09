@@ -454,13 +454,27 @@ func TestSearchEvents_FillsTemplates(t *testing.T) {
 		}
 	}
 	// A phone number is a term the phone system's own $search lexer refuses
-	// unquoted -- "character '5' is not valid at position 0" -- and the
-	// refusal reads as the phone system being broken. Every term is quoted.
-	if _, err := p.searchEvents(context.Background(), eventsArgs{Query: `5550142 "trunk" down`}); err != nil {
+	// unquoted -- "character '5' is not valid at position 0" -- and 3CX takes
+	// exactly one term: words joined with AND were refused as "Invalid search
+	// Term", so every search of more than one word failed. The whole text goes
+	// as one quoted phrase, with the caller's own quotes dropped.
+	for _, c := range []struct{ query, want string }{
+		{`5550142 "trunk" down`, `%24search=%225550142+trunk+down%22`},
+		{"  registration   failed ", `%24search=%22registration+failed%22`},
+		{`C:\logs`, `%24search=%22C%3A%5C%5Clogs%22`},
+	} {
+		if _, err := p.searchEvents(context.Background(), eventsArgs{Query: c.query}); err != nil {
+			t.Fatal(err)
+		}
+		if seen := f.seen[len(f.seen)-1]; !strings.Contains(seen, c.want) {
+			t.Errorf("search %q should reach the phone system as one phrase %s, got %s", c.query, c.want, seen)
+		}
+	}
+	if _, err := p.searchEvents(context.Background(), eventsArgs{Query: ` "" `}); err != nil {
 		t.Fatal(err)
 	}
-	if seen := f.seen[len(f.seen)-1]; !strings.Contains(seen, `%24search=%225550142%22+AND+%22%5C%22trunk%5C%22%22+AND+%22down%22`) {
-		t.Errorf("every search term should reach the phone system quoted, got %s", seen)
+	if seen := f.seen[len(f.seen)-1]; strings.Contains(seen, "search") {
+		t.Errorf("text that is only quotes is no search at all, got %s", seen)
 	}
 
 	if _, err := p.searchEvents(context.Background(), eventsArgs{Type: "loud"}); err == nil {

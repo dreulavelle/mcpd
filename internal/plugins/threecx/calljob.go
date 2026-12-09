@@ -47,6 +47,10 @@ var (
 	reportPause   = 250 * time.Millisecond
 )
 
+// slowFailure is how long a failed read must have taken to be the query's
+// fault rather than a passing one. The front end's own limit is sixty seconds.
+const slowFailure = 15 * time.Second
+
 const (
 	jobRunning     = "running"
 	jobDone        = "done"
@@ -94,6 +98,62 @@ type jobs struct {
 	slots   chan struct{}
 	wg      sync.WaitGroup
 	closed  bool
+	// users counts the started plugins holding this registry. A settings save
+	// starts the new plugin before it shuts the old one down, so for a moment
+	// there are two, and the old one's shutdown must not stop the new one's
+	// reports.
+	users int
+}
+
+// shared holds each instance's report registry across remounts, keyed by its
+// directory.
+//
+// A settings save builds a new plugin and shuts the old one down. When the
+// registry was the plugin's own, that shutdown cancelled every running report
+// and the new plugin read them back as interrupted -- so adding a customer,
+// or the Regions edit get_call_report itself suggests, stopped an hours-long
+// report that nothing then started again. The old plugin's reports keep its
+// connection to the phone system until they finish; a changed password reaches
+// the next report, not one already under way.
+var shared = struct {
+	sync.Mutex
+	byDir map[string]*jobs
+}{byDir: map[string]*jobs{}}
+
+// shareJobs swaps a plugin's own registry for its instance's shared one,
+// taking the new plugin's keeping time and, when nothing is running, its
+// limit on reports at once.
+func shareJobs(own *jobs) *jobs {
+	shared.Lock()
+	defer shared.Unlock()
+	j := shared.byDir[own.dir]
+	if j == nil {
+		j = own
+		shared.byDir[own.dir] = j
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.users++
+	j.closed = false
+	j.keep = own.keep
+	if len(j.cancels) == 0 && cap(j.slots) != cap(own.slots) {
+		j.slots = own.slots
+	}
+	return j
+}
+
+// releaseJobs gives a plugin's hold on the registry back, and reports whether
+// it was the last, so that its reports should now be stopped.
+func releaseJobs(j *jobs) bool {
+	shared.Lock()
+	defer shared.Unlock()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.users--; j.users > 0 {
+		return false
+	}
+	delete(shared.byDir, j.dir)
+	return true
 }
 
 var jobID = regexp.MustCompile(`^calls_[0-9a-f]{32}$`)
@@ -253,9 +313,12 @@ func (p *Plugin) beginReport(acct *account, job *callJob) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancels[job.ID] = cancel
 	j.wg.Add(1)
+	// The channel as it is now: a remount may replace j.slots once nothing is
+	// running, and this report's slot is in this one.
+	slots := j.slots
 	go func() {
 		defer j.wg.Done()
-		defer func() { <-j.slots }()
+		defer func() { <-slots }()
 		defer cancel()
 		p.runReport(ctx, acct, job)
 	}()
@@ -356,14 +419,19 @@ func (p *Plugin) readReport(ctx context.Context, acct *account, job *callJob) er
 			hi = job.To
 		}
 		began := time.Now()
-		rows, err := p.reportSlice(ctx, acct, job, lo, hi)
+		rows, sticky, err := p.reportSlice(ctx, acct, job, lo, hi)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if isTooSlow(err) && hi.Sub(lo) > minSlice {
 			p.reports.mu.Lock()
 			job.Width = max(hi.Sub(lo)/2, minSlice)
-			job.Ceil = job.Width
+			// Only a failure that will recur caps the width for the rest of the
+			// run. One that kept failing quickly narrows this slice and is
+			// allowed to grow back once reads are quick again.
+			if sticky {
+				job.Ceil = job.Width
+			}
 			job.Retries++
 			p.reports.mu.Unlock()
 			continue
@@ -384,10 +452,17 @@ func (p *Plugin) readReport(ctx context.Context, acct *account, job *callJob) er
 		if err := p.recordSlice(f, job, rows, hi, loc, bad, time.Since(began)); err != nil {
 			return fmt.Errorf("the report could not be written: %w", err)
 		}
+		// After a stretch that could not be read, a longer wait before the
+		// next, growing with each in a row, so that an outage of a minute
+		// costs a minute rather than every stretch it overlaps.
+		pause := reportPause
+		if badRun > 0 {
+			pause = reportBackoff << (badRun + 1)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(reportPause):
+		case <-time.After(pause):
 		}
 	}
 	p.reports.mu.Lock()
@@ -461,11 +536,22 @@ func (p *Plugin) recordSlice(f *os.File, job *callJob, rows []callRecord, hi tim
 
 // reportSlice reads one slice, trying again when the failure is the passing
 // kind, and checks the phone system's own count of it.
-func (p *Plugin) reportSlice(ctx context.Context, acct *account, job *callJob, lo, hi time.Time) ([]callRecord, error) {
+//
+// A timeout or a 502, 503 or 504 is the passing kind when it came back
+// quickly. The phone system's front end gives up on a slow query at sixty
+// seconds, so a slice that is too wide fails slowly, every time; a 503 in the
+// first second is a restart or a proxy hiccup, and narrowing for it -- as this
+// once did, halving to the narrowest slice in a second and then recording
+// every stretch of a ten-second outage as missing -- answers a question
+// nobody asked. sticky reports a failure that a narrower slice is the fix for
+// and that will recur at this width: one that was slow, or cut for size.
+func (p *Plugin) reportSlice(ctx context.Context, acct *account, job *callJob, lo, hi time.Time) (rows []callRecord, sticky bool, err error) {
 	for try := 0; ; try++ {
-		rows, err := readCounted(ctx, acct.client, lo, hi)
-		if err == nil || ctx.Err() != nil || isTooSlow(err) || permanent(err) || try >= reportRetries {
-			return rows, err
+		began := time.Now()
+		rows, err = readCounted(ctx, acct.client, lo, hi)
+		sticky = isCut(err) || isTooSlow(err) && time.Since(began) >= slowFailure
+		if err == nil || ctx.Err() != nil || sticky || permanent(err) || try >= reportRetries {
+			return rows, sticky, err
 		}
 		p.reports.mu.Lock()
 		job.Retries++
@@ -475,7 +561,7 @@ func (p *Plugin) reportSlice(ctx context.Context, acct *account, job *callJob, l
 			"job", job.ID, "from", lo, "to", hi, "try", try+1, "wait", wait, "error", err)
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		case <-time.After(wait):
 		}
 	}

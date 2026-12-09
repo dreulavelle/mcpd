@@ -34,7 +34,13 @@ type Plugin struct {
 
 	// reports are the call reports, running and finished.
 	reports *jobs
-	stop    context.CancelFunc
+	// sharing is set once Start has swapped reports for the instance's shared
+	// registry, which a remount's next plugin takes over.
+	sharing bool
+	// down is set by the first Shutdown. A second must not give back a hold
+	// on the registry that is no longer this plugin's to give.
+	down bool
+	stop context.CancelFunc
 
 	// configured reports whether at least one complete customer was supplied.
 	// A plugin without one still mounts, so its settings form has somewhere to
@@ -198,6 +204,10 @@ func (p *Plugin) Register(_ context.Context, r *plugins.Registry) error {
 // nobody had asked about. list_customers with check set does the probing when
 // somebody actually wants it.
 func (p *Plugin) Start(ctx context.Context) error {
+	if !p.sharing {
+		p.reports = shareJobs(p.reports)
+		p.sharing = true
+	}
 	p.reports.load()
 	p.reports.sweep(time.Now())
 	tidy, stop := context.WithCancel(context.Background())
@@ -228,12 +238,20 @@ func (p *Plugin) Start(ctx context.Context) error {
 }
 
 // Shutdown implements plugins.Stopper. A running report is left where it got
-// to, to be resumed.
+// to, to be resumed -- unless a newer plugin for this instance has taken the
+// reports over, which is what a settings save does, and then they run on.
 func (p *Plugin) Shutdown(ctx context.Context) error {
 	if p.stop != nil {
 		p.stop()
 	}
+	if p.down {
+		return nil
+	}
+	p.down = true
 	j := p.reports
+	if p.sharing && !releaseJobs(j) {
+		return nil
+	}
 	j.mu.Lock()
 	j.closed = true
 	for _, stop := range j.cancels {

@@ -46,7 +46,7 @@ type callHistoryArgs struct {
 	Since         string `json:"since,omitempty" jsonschema:"only calls at or after this time, as 2026-09-01T14:00:00Z or 2026-09-01"`
 	Until         string `json:"until,omitempty" jsonschema:"only calls at or before this time; a date alone includes that whole day"`
 	Timezone      string `json:"timezone,omitempty" jsonschema:"zone for times without an offset, as America/New_York; defaults to UTC"`
-	MissedOnly    bool   `json:"missed_only,omitempty" jsonschema:"only calls that were never answered"`
+	MissedOnly    bool   `json:"missed_only,omitempty" jsonschema:"only calls that rang and that no person answered; a call one member of a queue or ring group answered is not missed, however many others it rang"`
 	Sort          string `json:"sort,omitempty" jsonschema:"newest (default) or oldest first"`
 	Limit         int    `json:"limit,omitempty" jsonschema:"most records to return; defaults to 50, and about 100 fit in one answer"`
 	Cursor        string `json:"cursor,omitempty" jsonschema:"next_cursor from the last answer, with the same other arguments, for the rows after it"`
@@ -80,8 +80,11 @@ type CallHistoryResult struct {
 	Source
 	Calls    []CallRow `json:"calls"`
 	Returned int       `json:"returned"`
-	Answered int       `json:"answered"`
-	Missed   int       `json:"missed"`
+	// Legs, not calls, and named so: a call into a ring group of three that
+	// one person answered is one answered leg and two unanswered ones, and a
+	// count called "missed" read as two missed calls.
+	Answered   int `json:"answered_legs"`
+	Unanswered int `json:"unanswered_legs"`
 	// The window actually asked about, so nothing found is nothing found *there*.
 	From string `json:"window_from"`
 	To   string `json:"window_to"`
@@ -190,11 +193,18 @@ type callCursor struct {
 	For  string    `json:"f"`
 	From time.Time `json:"a"`
 	To   time.Time `json:"b"`
-	// The slice being read when the search stopped, when part way through one.
+	// The slice being read when the search stopped, when part way through one,
+	// and the last row handed back from it. A row rather than a count: the
+	// newest slice ends at the present, and a leg arriving between two pages
+	// moved a count's place, so the next page repeated rows or skipped them.
 	SliceFrom time.Time `json:"c"`
 	SliceTo   time.Time `json:"d"`
-	Skip      int       `json:"s"`
+	Key       string    `json:"k,omitempty"`
+	KeyAt     time.Time `json:"t,omitzero"`
 }
+
+// part reports whether the cursor is part way through a slice.
+func (c callCursor) part() bool { return c.Key != "" || !c.KeyAt.IsZero() }
 
 func cursorFor(systemID, filter string, oldest bool, args callHistoryArgs) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%q %q %v %q %q %q", systemID, filter, oldest,
@@ -213,7 +223,7 @@ func readCursor(s, want string) (callCursor, error) {
 	if err == nil {
 		err = json.Unmarshal(raw, &c)
 	}
-	if err != nil || c.Skip < 0 {
+	if err != nil {
 		return c, fmt.Errorf("cursor is not one this tool gave out; pass next_cursor exactly as it was returned")
 	}
 	if c.For != want {
@@ -242,6 +252,10 @@ func callFilter(args callHistoryArgs) (string, error) {
 	default:
 		return "", fmt.Errorf("direction %q is not one of inbound, outbound or internal", args.Direction)
 	}
+	// Legs that rang without an answer are where a missed call can be. Whether
+	// somebody else on the same call answered is a second question, which
+	// readCallPage asks, because the log has a row per leg and no filter can
+	// see past its own row.
 	if args.MissedOnly {
 		out = append(out, "Answered eq false")
 	}
@@ -318,7 +332,7 @@ func (p *Plugin) searchCallHistory(ctx context.Context, args callHistoryArgs) (C
 	}
 	out.From, out.To = cur.From.UTC().Format(time.RFC3339), cur.To.UTC().Format(time.RFC3339)
 
-	rows, after, next, why, err := walkCalls(ctx, acct.client, filter, oldest, cur, limit)
+	rows, after, next, why, err := walkCalls(ctx, acct.client, filter, oldest, args.MissedOnly, cur, limit)
 	if missing(err) && args.Cursor == "" {
 		return p.searchCallView(ctx, acct, args, w, oldest, limit, out)
 	}
@@ -353,14 +367,14 @@ func (r *CallHistoryResult) add(row CallRow) {
 	if row.Answered {
 		r.Answered++
 	} else {
-		r.Missed++
+		r.Unanswered++
 	}
 	r.Calls = append(r.Calls, row)
 }
 
 func (r *CallHistoryResult) recount() {
 	calls := r.Calls
-	r.Calls, r.Answered, r.Missed = nil, 0, 0
+	r.Calls, r.Answered, r.Unanswered = nil, 0, 0
 	for _, c := range calls {
 		r.add(c)
 	}
@@ -377,15 +391,11 @@ func (r *CallHistoryResult) recount() {
 //
 // after holds, for each row, the cursor that resumes just past it, so an answer
 // cut short for size can still hand back a way on.
-func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur callCursor, limit int) (rows []callRecord, after []callCursor, next *callCursor, why string, err error) {
+func walkCalls(ctx context.Context, c *Client, filter string, oldest, missed bool, cur callCursor, limit int) (rows []callRecord, after []callCursor, next *callCursor, why string, err error) {
 	started := c.now()
-	order := "StartTime desc,CdrId desc"
-	if oldest {
-		order = "StartTime asc,CdrId asc"
-	}
 	width := firstSlice
 	for cur.From.Before(cur.To) {
-		lo, hi, skip := cur.From, cur.To, cur.Skip
+		lo, hi, part := cur.From, cur.To, cur.part()
 		switch {
 		case !cur.SliceTo.IsZero():
 			lo, hi = cur.SliceFrom, cur.SliceTo
@@ -400,8 +410,8 @@ func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur c
 		}
 		want := limit - len(rows)
 		asked := c.now()
-		got, err := readCallPage(ctx, c, filter, order, lo, hi, skip, want)
-		if isTooSlow(err) && ctx.Err() == nil && skip == 0 && hi.Sub(lo) > minSlice {
+		got, err := readCallPage(ctx, c, filter, oldest, missed, lo, hi, cur, want)
+		if isTooSlow(err) && ctx.Err() == nil && !part && hi.Sub(lo) > minSlice {
 			width = max(hi.Sub(lo)/4, minSlice)
 			cur.SliceFrom, cur.SliceTo = time.Time{}, time.Time{}
 			c.log.DebugContext(ctx, "3cx call log slice too slow; narrowing", "from", lo, "to", hi, "next", width)
@@ -417,13 +427,14 @@ func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur c
 			return nil, nil, nil, "", err
 		}
 		rows = append(rows, got...)
-		for i := range got {
+		for _, r := range got {
 			at := cur
-			at.SliceFrom, at.SliceTo, at.Skip = lo, hi, skip+i+1
+			at.SliceFrom, at.SliceTo = lo, hi
+			at.Key, at.KeyAt = r.key()
 			after = append(after, at)
 		}
 		if len(got) == want {
-			cur.SliceFrom, cur.SliceTo, cur.Skip = lo, hi, skip+len(got)
+			cur = after[len(after)-1]
 			if len(rows) >= limit {
 				return rows, after, &cur, "the listing filled up; pass next_cursor for the rows after these", nil
 			}
@@ -435,7 +446,7 @@ func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur c
 		} else {
 			cur.To = lo
 		}
-		cur.SliceFrom, cur.SliceTo, cur.Skip = time.Time{}, time.Time{}, 0
+		cur.SliceFrom, cur.SliceTo, cur.Key, cur.KeyAt = time.Time{}, time.Time{}, "", time.Time{}
 		if c.now().Sub(asked) < quickRead {
 			width = min(width*2, maxSlice)
 		}
@@ -443,7 +454,11 @@ func walkCalls(ctx context.Context, c *Client, filter string, oldest bool, cur c
 	return rows, after, nil, "", nil
 }
 
-func readCallPage(ctx context.Context, c *Client, filter, order string, lo, hi time.Time, skip, top int) ([]callRecord, error) {
+func readCallPage(ctx context.Context, c *Client, filter string, oldest, missed bool, lo, hi time.Time, from callCursor, top int) ([]callRecord, error) {
+	order := "StartTime desc,CdrId desc"
+	if oldest {
+		order = "StartTime asc,CdrId asc"
+	}
 	// No $select: this report answers one with a 500. callRecord is what limits
 	// what is kept, and it has no recording, transcription or summary.
 	//
@@ -466,8 +481,95 @@ func readCallPage(ctx context.Context, c *Client, filter, order string, lo, hi t
 			"so this is a failed read rather than an empty one")
 	}
 	rows := *body.Value
-	rows = rows[min(skip, len(rows)):]
+	if missed {
+		var err error
+		if rows, err = withoutAnswered(ctx, c, rows, lo, hi); err != nil {
+			return nil, err
+		}
+	}
+	if from.part() {
+		rows = pastKey(rows, from.Key, from.KeyAt, oldest)
+	}
 	return rows[:min(top, len(rows))], nil
+}
+
+// key is where a row sits in the order the log is read in.
+func (r callRecord) key() (string, time.Time) {
+	at, _ := time.Parse(time.RFC3339Nano, r.Start)
+	return r.Cdr, at
+}
+
+// pastKey is the rows after the one a cursor names. By the row itself when it
+// is still there, which it always should be; by time when it is not, strictly
+// past it, so nothing already handed back comes back again.
+func pastKey(rows []callRecord, key string, at time.Time, oldest bool) []callRecord {
+	if key != "" {
+		for i, r := range rows {
+			if r.Cdr == key {
+				return rows[i+1:]
+			}
+		}
+	}
+	for i, r := range rows {
+		_, t := r.key()
+		if oldest && t.After(at) || !oldest && t.Before(at) {
+			return rows[i:]
+		}
+	}
+	return nil
+}
+
+// missedMargin is how far either side of a slice an answer to one of its
+// calls is looked for. A call's legs lie within its own length, and a queue
+// or ring group gives up long before half an hour.
+const missedMargin = 30 * time.Minute
+
+// missedBatch is how many calls one check asks about, which keeps the
+// filter, and so the address, a sensible length.
+const missedBatch = 40
+
+// withoutAnswered drops the unanswered legs of calls a person answered.
+//
+// The log has one row per leg, so a call into a ring group of three that one
+// of them picked up has two unanswered legs, and asking for unanswered legs
+// alone listed it twice as a missed call. A person answering is an answered
+// leg to an extension or an outside number, as the call report counts it: a
+// queue or a greeting answering is not somebody picking up.
+func withoutAnswered(ctx context.Context, c *Client, rows []callRecord, lo, hi time.Time) ([]callRecord, error) {
+	var calls []string
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if r.Main != "" && !seen[r.Main] {
+			seen[r.Main] = true
+			calls = append(calls, r.Main)
+		}
+	}
+	answered := map[string]bool{}
+	for len(calls) > 0 {
+		batch := calls[:min(missedBatch, len(calls))]
+		calls = calls[len(batch):]
+		ids := make([]string, len(batch))
+		for i, id := range batch {
+			ids[i] = "MainCallHistoryId eq " + odataString(id)
+		}
+		q := url.Values{"$filter": {"Answered eq true and (" + strings.Join(ids, " or ") + ")"}}
+		var body struct {
+			Value *[]callRecord `json:"value"`
+		}
+		if err := c.get(ctx, callLogPath(lo.Add(-missedMargin), hi.Add(missedMargin-time.Millisecond)), q, &body); err != nil {
+			return nil, err
+		}
+		if body.Value == nil {
+			return nil, fmt.Errorf("3cx: the call log answered without a list of calls, " +
+				"so whether these calls were answered could not be checked")
+		}
+		for _, r := range *body.Value {
+			if r.CallType == "Extension" || r.CallType == "External" {
+				answered[r.Main] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(rows, func(r callRecord) bool { return answered[r.Main] }), nil
 }
 
 // viewFields is what a record of the old view may contain. No SrcRecId or
@@ -547,6 +649,10 @@ func (p *Plugin) searchCallView(ctx context.Context, acct *account, args callHis
 	}
 	if args.MissedOnly {
 		filters = append(filters, "CallAnswered eq false")
+		// The view has no id joining the legs of one call, so whether somebody
+		// else answered cannot be asked of it, and the answer says so.
+		out.Note += ". Here missed_only can only keep unanswered legs: this view cannot tell " +
+			"whether another member of a queue or ring group answered the same call"
 	}
 	order := "SegmentStartTime desc"
 	if oldest {
