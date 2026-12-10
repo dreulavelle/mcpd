@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.32.0](https://github.com/dreulavelle/mcpd/compare/v0.31.1...v0.32.0) (2026-12-10)
+
+
+### Features
+
+* **threecx:** call reports by location and region ([04dac0c](https://github.com/dreulavelle/mcpd/commit/04dac0c40b5014102ee9399305a23984a3305b2d))
+* **threecx:** call reports, with totals and a CSV, built in the background ([69a32c8](https://github.com/dreulavelle/mcpd/commit/69a32c8ba0a99802194e53d7bb77f4bff3754dda))
+* **threecx:** count one direction in a call report ([09d9bd4](https://github.com/dreulavelle/mcpd/commit/09d9bd437cb0a9f9e61de3d0f6cd5555eb2b1309))
+* **web:** list a collection's rows and find one by searching ([c7bfda4](https://github.com/dreulavelle/mcpd/commit/c7bfda4ac5bc899b56ebb4ec4f26e1c856c6943f))
+
+
+### Fixes
+
+* **deps:** update Go, x/net, x/crypto and OpenTelemetry for reachable vulnerabilities ([d850cdc](https://github.com/dreulavelle/mcpd/commit/d850cdcc779806518bae360c6090137f00f608e6))
+* **deps:** update klauspost/compress past GO-2026-6865 ([764e58a](https://github.com/dreulavelle/mcpd/commit/764e58ae10a49e676bcefde93f8f7fc800c9e505))
+* **plugins:** log a client's protocol mistake at debug, not error ([747f34e](https://github.com/dreulavelle/mcpd/commit/747f34e78305c3ede04c792442a291a06f7fdff7))
+* **settings:** refuse a table row the plugin would refuse, on the form ([2c2fa40](https://github.com/dreulavelle/mcpd/commit/2c2fa4000b3a5ce9f18ccc9cbc23522aea31ca2d))
+* **threecx:** a missed call is one nobody answered, and a cursor resumes after its last row ([0afc301](https://github.com/dreulavelle/mcpd/commit/0afc3010aa04b670754327ee882c7e78897b4c48))
+* **threecx:** count a refilled stretch exactly on old records, failed fills and long legs ([b3837e2](https://github.com/dreulavelle/mcpd/commit/b3837e2095cb561c5841b8f068dcd11591216826))
+* **threecx:** keep a cursor when an answer is cut for size ([0207fc5](https://github.com/dreulavelle/mcpd/commit/0207fc53c3f2a1fe115097491f1bb52669891764))
+* **threecx:** keep call reports running through a settings save and a brief outage ([20ff6b9](https://github.com/dreulavelle/mcpd/commit/20ff6b97c2d8e6602877201e52efe27f98c18c74))
+* **threecx:** read a report's missing stretches again instead of leaving it partial ([fe8b3c7](https://github.com/dreulavelle/mcpd/commit/fe8b3c74c062b341d7b36e92061476a961b8bf1c))
+* **threecx:** read call history from the call log report ([bbbd2d8](https://github.com/dreulavelle/mcpd/commit/bbbd2d866a88978b281321b8ef9b59f5cd8682ba))
+* **threecx:** send an event log search as one phrase ([a2cf268](https://github.com/dreulavelle/mcpd/commit/a2cf268483e36923ad335ba30c313d13335197ec))
+* **web:** say which plugin is in trouble and what kind, not its whole diagnosis ([cdf0c73](https://github.com/dreulavelle/mcpd/commit/cdf0c737425a17ab5af11886ba7c55059b12e759))
+
 ## [0.31.1](https://github.com/dreulavelle/mcpd/compare/v0.31.0...v0.31.1) (2026-09-25)
 
 
