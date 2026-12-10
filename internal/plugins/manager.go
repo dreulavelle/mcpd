@@ -275,7 +275,7 @@ func (m *Manager) build(ctx context.Context, d Descriptor, p Plugin, required bo
 		Version: d.Version,
 	}, &mcp.ServerOptions{
 		Instructions: instructionsFor(d),
-		Logger:       m.log.With("plugin", d.Name),
+		Logger:       sdkLogger(m.log.With("plugin", d.Name)),
 	})
 	// The SDK panics on a malformed tool definition rather than returning an
 	// error. A plugin -- especially an out-of-process one the operator dropped
@@ -539,7 +539,7 @@ func (m *Manager) BuildServer(names []string) (*mcp.Server, error) {
 		Version: m.version,
 	}, &mcp.ServerOptions{
 		Instructions: m.aggregateInstructions(names),
-		Logger:       m.log.With("endpoint", "aggregate"),
+		Logger:       sdkLogger(m.log.With("endpoint", "aggregate")),
 	})
 
 	for _, name := range names {
