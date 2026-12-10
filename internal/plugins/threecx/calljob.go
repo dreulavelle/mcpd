@@ -72,6 +72,9 @@ type gap struct {
 	// well, so reading the stretch later would write those a second time.
 	Before []string `json:"before,omitempty"`
 	After  []string `json:"after,omitempty"`
+	// Edges marks a stretch recorded with the above, and with the calls beside
+	// it kept; only such a stretch can be read again without counting twice.
+	Edges bool `json:"edges,omitempty"`
 }
 
 // callJob is a report's record, as it is on disk.
@@ -472,13 +475,16 @@ func (p *Plugin) readReport(ctx context.Context, acct *account, job *callJob) er
 		case <-time.After(pause):
 		}
 	}
-	if err := p.fillGaps(ctx, acct, job, f, loc); err != nil {
-		return err
-	}
+	// Settled however filling ends. A call a stretch's leg reopened was taken
+	// out of the totals, and the walk's last calls are still open; returning
+	// before this left a failed or stopped report short of calls it had
+	// counted. A resume fills on from here: what is near a stretch still
+	// missing stays where a later leg can find it.
+	err = p.fillGaps(ctx, acct, job, f, loc)
 	p.reports.mu.Lock()
 	job.Stats.settle(job.To.Add(callQuiet), loc, job.Gaps)
 	p.reports.mu.Unlock()
-	return nil
+	return err
 }
 
 // fillGaps goes back over the stretches that could not be read, once the
@@ -493,6 +499,16 @@ func (p *Plugin) fillGaps(ctx context.Context, acct *account, job *callJob, f *o
 		p.reports.mu.Unlock()
 		if i >= n {
 			return nil
+		}
+		p.reports.mu.Lock()
+		skipped := !job.Gaps[i].Edges
+		p.reports.mu.Unlock()
+		if skipped {
+			// Recorded before stretches kept their edges, when nothing kept the
+			// calls beside one either: reading it now would count its edge legs
+			// and the calls across it twice. It stays named as missing.
+			i++
+			continue
 		}
 		filled, err := p.fillGap(ctx, acct, job, f, loc, i)
 		if ctx.Err() != nil {
@@ -583,7 +599,7 @@ func (p *Plugin) recordSlice(f *os.File, job *callJob, rows []callRecord, hi tim
 		// One outage is one stretch, however many slices it spanned.
 		job.Gaps[last].To, job.Gaps[last].Error = bad.To, bad.Error
 	case bad != nil:
-		bad.Before = job.Last
+		bad.Before, bad.Edges = job.Last, true
 		job.Gaps = append(job.Gaps, *bad)
 	case last >= 0 && job.Gaps[last].To.Equal(lo) && job.Gaps[last].After == nil:
 		job.Gaps[last].After = ids
@@ -649,11 +665,17 @@ func sift(job *callJob, rows []callRecord, skip []string) (keep, write []callRec
 	seen := make(map[string]bool, len(rows))
 	for _, r := range rows {
 		if r.Cdr != "" {
-			if last[r.Cdr] || seen[r.Cdr] {
+			// Every id this window returned, skipped or not, is what the next
+			// window is checked against: a long leg can come back in three
+			// windows running, and the third must still find it.
+			dup := seen[r.Cdr]
+			if !dup {
+				seen[r.Cdr] = true
+				ids = append(ids, r.Cdr)
+			}
+			if last[r.Cdr] || dup {
 				continue
 			}
-			seen[r.Cdr] = true
-			ids = append(ids, r.Cdr)
 		}
 		keep = append(keep, r)
 		if job.Direction == "" || strings.HasPrefix(strings.ToLower(r.Direction), job.Direction) {

@@ -315,8 +315,6 @@ func (s *Server) findRow(ctx context.Context, instance, field, id string) (sqlit
 	return sqlite.PluginRow{}, false
 }
 
-// rowsChanged tells the host an instance's configuration moved, so the plugin
-// is rebuilt with its new rows the way it is when a setting changes.
 // checkRow asks the plugin whether it would run with the row as submitted.
 // The row is whole: a secret left blank on an edit is the one already stored,
 // because that is what the plugin would be given.
@@ -344,6 +342,8 @@ func (s *Server) checkRow(ctx context.Context, instance, field, id string, in ro
 	return nil
 }
 
+// rowsChanged tells the host an instance's configuration moved, so the plugin
+// is rebuilt with its new rows the way it is when a setting changes.
 func (s *Server) rowsChanged(instance string) {
 	if s.opts.PluginRowsChanged != nil {
 		s.opts.PluginRowsChanged(instance)
