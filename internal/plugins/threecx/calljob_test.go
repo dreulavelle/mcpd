@@ -737,3 +737,72 @@ func TestStats_ACallTakenBackOutLeavesNoRow(t *testing.T) {
 		t.Errorf("one call of two legs: %+v", s.Total)
 	}
 }
+
+// A stretch recorded before stretches kept their edges is not read again:
+// nothing kept the calls beside it, so a straddling call and the legs on its
+// edges would be counted twice. The report stays partial instead.
+func TestReport_AnOldRecordsStretchIsLeftMissing(t *testing.T) {
+	var broken atomic.Bool
+	broken.Store(true)
+	f := gapPBX(&broken)
+	p := f.plugin(t, t.TempDir())
+	id := start(t, p, reportArgs{Since: "2026-09-01", Until: "2026-09-01"}).JobID
+	before := finish(t, p, id, "")
+	job, _ := p.reports.get(id, p.accounts[0].id)
+	p.reports.mu.Lock()
+	job.Gaps[0].Edges, job.Gaps[0].Before, job.Gaps[0].After = false, nil, nil
+	job.Stats.Edge = nil
+	p.reports.mu.Unlock()
+	broken.Store(false)
+	start(t, p, reportArgs{Resume: id})
+	r := finish(t, p, id, "")
+	if r.State != jobPartial || r.Written != before.Written || r.Totals.Calls != before.Totals.Calls {
+		t.Errorf("an old stretch should stay missing: state %s written %d->%d calls %d->%d",
+			r.State, before.Written, r.Written, before.Totals.Calls, r.Totals.Calls)
+	}
+}
+
+// Filling that ends in a refusal still settles: the walk's last calls, and
+// any call a stretch's leg reopened, are counted rather than left out of a
+// report whose walk had counted them.
+func TestReport_AFailedFillLeavesTheTotalsWhole(t *testing.T) {
+	var broken atomic.Bool
+	broken.Store(true)
+	f := gapPBX(&broken)
+	inner := f.fail
+	var failed atomic.Int32
+	f.fail = func(lo, hi time.Time) int {
+		if inner(lo, hi) == 0 {
+			return 0
+		}
+		if failed.Add(1) > reportRetries+1 {
+			return http.StatusForbidden
+		}
+		return http.StatusInternalServerError
+	}
+	p := f.plugin(t, t.TempDir())
+	id := start(t, p, reportArgs{Since: "2026-09-01", Until: "2026-09-01"}).JobID
+	r := finish(t, p, id, "")
+	// 07:00 to 15:00 unread: sixteen hourly calls, and the straddling call
+	// from its legs at 06:55 and 14:55.
+	if r.State != jobFailed || r.Totals.Calls != 17 || r.Unsettled != 0 {
+		t.Errorf("want a failed report of 17 settled calls: state %s calls %d open %d", r.State, r.Totals.Calls, r.Unsettled)
+	}
+}
+
+// A leg the call log returns in three windows running is kept once: each
+// window is checked against every id the one before returned, skipped or not.
+func TestSift_ALegInThreeWindowsIsKeptOnce(t *testing.T) {
+	job := &callJob{}
+	a := leg("a", "call-a", "2026-09-01T00:00:00Z", "Outbound", "External", "100", "1", true)
+	var prev []string
+	kept := 0
+	for range 3 {
+		keep, _, ids := sift(job, []callRecord{a}, prev)
+		kept += len(keep)
+		prev = ids
+	}
+	if kept != 1 {
+		t.Errorf("kept %d times", kept)
+	}
+}
